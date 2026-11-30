@@ -108,6 +108,15 @@ chunk write reports failure:
 go test -race ./internal/testkit/storage
 ```
 
+The interrupted-add recovery matrix exercises source-read failures, chunk-count
+limits during splitting, chunk writes, and manifest writes (before and after
+commit). It reopens persistent storage through Node, verifies complete published
+files and shared chunks, collects all orphans, and retries without duplication:
+
+```bash
+go test -race -run TestFileService_StoreFailureRecovery ./internal/file
+```
+
 ### Readability and Technical Contracts
 
 Use private constants for binary widths and technical limits, deriving offsets
