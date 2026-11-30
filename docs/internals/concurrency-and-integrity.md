@@ -66,11 +66,23 @@ hash-invalid data is returned as an error, never as file contents.
 | --- | --- | --- |
 | Source read or chunking | Store returns an error | Earlier chunks may be orphaned |
 | Chunk write | Store returns an error | No manifest is published |
-| Manifest write | Store returns an error | All written chunks remain unreachable |
+| Manifest write before commit | Store returns an error | No new manifest; unreferenced chunks are orphans |
+| Manifest write reports failure after commit | Store returns an error | A complete manifest may already be visible; all its chunks remain reachable |
 | Manifest corruption | Get/list/scrub reports an error | Chunks remain untouched |
 | Missing or corrupt chunk | Retrieval fails while reading | Manifest remains for diagnosis |
 | Early retrieval close | Producer is canceled | Lock is released; repository unchanged |
 | GC delete failure | GC returns an error | Undeleted garbage remains recoverable |
+
+An add is not a transaction across files: files completed before a later failure
+remain retrievable. No failure publishes a partial manifest. A write error does
+not necessarily mean nothing was committed, so retrying the same name and bytes
+is safe: content addressing reuses existing chunks and the identical manifest.
+
+There is deliberately no immediate chunk rollback. A chunk may already be shared
+with another manifest (or become shared by a concurrent store), and deleting it
+would break a completed file. The next successful GC marks all published
+manifests and removes only unreachable chunks, including orphans from interrupted
+adds. A failed mark retains data rather than guessing reachability.
 
 ## Process Boundary
 

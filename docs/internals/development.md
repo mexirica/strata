@@ -1,7 +1,7 @@
 # Development
 
 This guide covers the checks and code paths most relevant to internal changes.
-The project requires Go 1.27.1 or newer, uses standard Go tooling, and keeps
+The project requires Go 1.27.4 or newer, uses standard Go tooling, and keeps
 tests beside each package.
 
 See [Code Guidelines](../../CODE_GUIDELINES.md) for code-level design and style
@@ -18,8 +18,13 @@ go test ./...
 Run the same core checks as CI:
 
 ```bash
+git ls-files -z '*.go' | xargs -0 gofmt -l # Must print no files.
+go mod tidy -diff
+go mod verify
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 go vet ./...
-go test -race -coverprofile=coverage.out ./...
+go test -race -timeout=10m -coverprofile=coverage.out ./...
 mkdir -p bin
 go build -trimpath -o bin/strata ./cmd/cli
 ```
@@ -33,9 +38,57 @@ go test -run TestFileService_StoreAndRetrieve_Roundtrip ./internal/file
 go test -fuzz=FuzzParseCIDBytes -fuzztime=10s ./internal/content/cid
 ```
 
-The [CI workflow](../../.github/workflows/ci.yml) runs vet, race-enabled tests
-with coverage, and the CLI build on pushes and pull requests. It publishes the
-binary and coverage profile as artifacts.
+The [CI workflow](../../.github/workflows/ci.yml) runs these checks on pushes to
+`main` and `develop` and on pull requests. It preserves the required
+`build-and-test` check, cancels superseded PR runs, and limits job execution to
+20 minutes. Formatting and module checks do not rewrite source or module files.
+Reachable vulnerability findings fail validation; available diagnostics remain
+visible in the job log and artifacts.
+
+The CLI (`strata-linux-amd64`), coverage (`coverage`), and vulnerability report
+(`govulncheck`) are separate artifacts retained for seven days. Available
+coverage and vulnerability reports are uploaded even when later checks fail.
+
+CI also checks GoReleaser configuration and builds unpublished snapshot packages.
+With GoReleaser v2.20.3 installed, reproduce this gate locally:
+
+```bash
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish --timeout=10m
+bash .github/scripts/check-release.sh
+```
+
+The [package check](../../.github/scripts/check-release.sh) verifies Linux
+amd64/arm64, disabled CGO, version injection, and matching binary contents in
+both tar archives and Debian packages. Snapshot version injection follows the
+tag in GoReleaser metadata, not the snapshot package version.
+
+The [fuzz workflow](../../.github/workflows/fuzz.yml) runs weekly and supports
+manual dispatch. Each existing CID, manifest, and cursor target runs for 60
+seconds with two workers, a five-minute test timeout, and a ten-minute job limit.
+Failing corpus inputs are retained for 14 days. Reproduce the targets locally:
+
+```bash
+go test -run='^$' -fuzz='^FuzzParseCIDBytes$' -fuzztime=60s -parallel=2 -timeout=5m ./internal/content/cid
+go test -run='^$' -fuzz='^FuzzManifestDecode$' -fuzztime=60s -parallel=2 -timeout=5m ./internal/file
+go test -run='^$' -fuzz='^FuzzBadgerListKeysPageCursor$' -fuzztime=60s -parallel=2 -timeout=5m ./internal/storage
+```
+
+### Release Gate
+
+The [release workflow](../../.github/workflows/release.yml) still publishes on
+`v*` tags. A read-only job validates the triggering commit with the Go checks
+and snapshot package checks before publication. Both jobs check out that exact
+commit and reject a tag that has moved. Only the publishing job receives
+`contents: write`; the existing GPG secrets and signed APT deployment to
+`gh-pages` are unchanged. Release concurrency does not cancel active publication;
+GitHub may replace a pending run when multiple releases are queued.
+
+GitHub Release creation and APT deployment are not transactional: a later
+failure can leave a published release awaiting APT deployment. Local checks do
+not verify hosted triggers, required-status integration, or signing/deployment.
+Verify those through GitHub Actions after pushing the changes. Actions are pinned
+to commit SHAs and maintained by weekly Dependabot updates, alongside Go modules.
 
 ## Test Map
 
@@ -106,6 +159,15 @@ chunk write reports failure:
 
 ```bash
 go test -race ./internal/testkit/storage
+```
+
+The interrupted-add recovery matrix exercises source-read failures, chunk-count
+limits during splitting, chunk writes, and manifest writes (before and after
+commit). It reopens persistent storage through Node, verifies complete published
+files and shared chunks, collects all orphans, and retries without duplication:
+
+```bash
+go test -race -run TestFileService_StoreFailureRecovery ./internal/file
 ```
 
 ### Readability and Technical Contracts

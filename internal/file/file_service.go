@@ -51,6 +51,9 @@ func NewFileService(fileChunker *chunker.CDC, casStore *cas.CAS, manifestStore *
 	}, nil
 }
 
+// Store publishes a manifest only after every chunk is persisted. Failures may
+// leave shared or orphan chunks; GC, not rollback, reclaims unreachable content.
+// A manifest write that commits but reports an error can leave a complete file.
 func (s *FileService) Store(
 	ctx context.Context,
 	name string,
