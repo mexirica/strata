@@ -37,11 +37,11 @@ func (a *application) initCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("initialize repository: %w", err)
 			}
-			if err := n.Close(); err != nil {
-				return fmt.Errorf("close repository: %w", err)
+			if err := a.closeRepository(n); err != nil {
+				return fmt.Errorf("close repository %q: %w", nodeConfig.DataDir, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "initialized repository in %s\n", cfg.DataDir)
-			return nil
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "initialized repository in %s\n", cfg.DataDir)
+			return err
 		},
 	}
 	command.Flags().Int("min-chunk-size", defaultChunking.MinSize, "minimum chunk size for this repository")
