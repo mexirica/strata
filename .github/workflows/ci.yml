@@ -4,7 +4,12 @@ on:
   push:
     branches:
       - main
+      - develop
   pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -12,34 +17,87 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
-        run: go mod download
+      - name: Check formatting
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Check modules
+        run: |
+          go mod tidy -diff
+          go mod verify
+
+      - name: Validate workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Check dependency vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... 2>&1 | tee govulncheck.txt
 
       - name: Vet
         run: go vet ./...
 
       - name: Test
-        run: go test -race -coverprofile=coverage.out ./...
+        run: go test -race -timeout=10m -coverprofile=coverage.out ./...
 
       - name: Build CLI
         run: |
           mkdir -p bin
           go build -trimpath -o bin/strata ./cmd/cli
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - name: Check release configuration
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: v2.20.3
+          args: check
+
+      - name: Build snapshot packages without publishing
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish --timeout=10m
+
+      - name: Verify snapshot packages
+        run: bash .github/scripts/check-release.sh
+
+      - name: Upload CLI
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: strata-linux-amd64
-          path: |
-            bin/strata
-            coverage.out
+          path: bin/strata
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload coverage
+        if: ${{ !cancelled() && hashFiles('coverage.out') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload vulnerability diagnostics
+        if: ${{ !cancelled() && hashFiles('govulncheck.txt') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: govulncheck
+          path: govulncheck.txt
+          retention-days: 7
+          if-no-files-found: error

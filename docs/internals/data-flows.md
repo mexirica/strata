@@ -47,8 +47,11 @@ Each callback receives borrowed bytes valid only until it returns; Store
 persists them synchronously and records their actual length. Cancellation is
 checked between reads, not by interrupting a blocked source reader.
 Chunks become durable before the manifest makes them reachable. If reading,
-chunking, or manifest creation fails, already-written chunks are harmless
-orphans eligible for garbage collection.
+chunking, or a write fails before manifest publication, unreferenced chunks are
+harmless orphans eligible for the next successful garbage collection. Shared
+chunks remain reachable; they must not be deleted as rollback. A manifest write
+that commits before reporting an error can leave a complete, retrievable file,
+never an incomplete manifest. Retrying the same name and bytes is idempotent.
 
 ## Retrieve
 
