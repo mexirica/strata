@@ -59,13 +59,13 @@ jobs:
         run: go test -race -timeout=10m -coverprofile=coverage.out ./...
 
       - name: Check release configuration
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.3
           args: check
 
       - name: Build snapshot packages without publishing
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.3
           args: release --snapshot --clean --skip=publish --timeout=10m
@@ -111,7 +111,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.20.3
