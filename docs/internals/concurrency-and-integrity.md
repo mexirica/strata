@@ -68,7 +68,6 @@ hash-invalid data is returned as an error, never as file contents.
 | Chunk write | Store returns an error | No manifest is published |
 | Manifest write before commit | Store returns an error | No new manifest; unreferenced chunks are orphans |
 | Manifest write reports failure after commit | Store returns an error | A complete manifest may already be visible; all its chunks remain reachable |
-| Repository close | Close returns an error; CLI does not announce mutation success | Previously committed content may remain complete; recover space and reopen to inspect |
 | Manifest corruption | Get/list/scrub reports an error | Chunks remain untouched |
 | Missing or corrupt chunk | Retrieval fails while reading | Manifest remains for diagnosis |
 | Early retrieval close | Producer is canceled | Lock is released; repository unchanged |
@@ -84,30 +83,6 @@ with another manifest (or become shared by a concurrent store), and deleting it
 would break a completed file. The next successful GC marks all published
 manifests and removes only unreachable chunks, including orphans from interrupted
 adds. A failed mark retains data rather than guessing reachability.
-
-### Disk-full error contract and recovery
-
-The Badger adapter classifies an error as `storage.ErrNoSpace` only when its
-received chain matches `syscall.ENOSPC`. The contextual error retains the original
-cause, so `errors.Is` can match both identities, and includes the directory for
-persistent storage. Already classified errors pass through unchanged. The CLI
-adds operation and path context without translating errors: configuration and
-destination failures retain their filesystem causes rather than becoming storage
-domain errors.
-
-Badger v4.9.6's normal `y.Wrap` and `y.CombineErrors` paths discard error causes.
-Strata cannot reconstruct a syscall identity from those errors. They propagate
-unchanged rather than being guessed from message text. Therefore full ENOSPC
-classification of real Badger open, write, and close failures is not guaranteed;
-issue #5 remains only partially addressed without a backend correction.
-
-Recover working space before reopening or collecting: stop writes, free unrelated
-files or expand capacity, and never manually delete database files. Reopen,
-inspect manifests, and scrub. If integrity or reachability is uncertain, retain
-data and stop. Otherwise inspect GC's dry run before collecting orphans. GC needs
-space for database writes; logical deletion may not release physical space
-immediately. Retrying identical name and bytes is idempotent, including after a
-complete commit followed by an error. See the README recovery procedure.
 
 ## Process Boundary
 

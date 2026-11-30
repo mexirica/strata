@@ -4,41 +4,38 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"syscall"
 
 	"github.com/dgraph-io/badger/v4"
 )
 
 type Badger struct {
-	db        *badger.DB
-	directory string
+	db *badger.DB
 }
 
 func NewBadger(path string) (*Badger, error) {
 	opts := badger.DefaultOptions(path).WithSyncWrites(true)
 	opts.Logger = nil // suppress verbose logs during normal ops
-	b := &Badger{directory: path}
 	db, err := badger.Open(opts)
 	if err != nil {
-		return nil, b.translateError(err)
+		return nil, err
 	}
 
-	b.db = db
-	return b, nil
+	return &Badger{
+		db: db,
+	}, nil
 }
 
 func NewInMemoryBadger() (*Badger, error) {
 	opts := badger.DefaultOptions("").WithInMemory(true)
 	opts.Logger = nil
-	b := &Badger{}
 	db, err := badger.Open(opts)
 	if err != nil {
-		return nil, b.translateError(err)
+		return nil, err
 	}
 
-	b.db = db
-	return b, nil
+	return &Badger{
+		db: db,
+	}, nil
 }
 
 func (b *Badger) Put(ctx context.Context, key, value []byte) error {
@@ -48,7 +45,7 @@ func (b *Badger) Put(ctx context.Context, key, value []byte) error {
 	err := b.db.Update(func(txn *badger.Txn) error {
 		return txn.Set(key, value)
 	})
-	return b.translateError(err)
+	return translateError(err)
 }
 
 // PutIfNotExists atomically inserts an absent key. Identical existing bytes are
@@ -84,7 +81,7 @@ func (b *Badger) PutIfNotExists(ctx context.Context, key, value []byte) (bool, e
 			// Optimistic concurrency conflict: retry so the next attempt reads the newly committed key
 			continue
 		}
-		return inserted, b.translateError(err)
+		return inserted, translateError(err)
 	}
 }
 
@@ -103,7 +100,7 @@ func (b *Badger) Get(ctx context.Context, key []byte) ([]byte, error) {
 			return nil
 		})
 	})
-	return data, b.translateError(err)
+	return data, translateError(err)
 }
 
 func (b *Badger) Exists(ctx context.Context, key []byte) (bool, error) {
@@ -117,7 +114,7 @@ func (b *Badger) Exists(ctx context.Context, key []byte) (bool, error) {
 	if err == badger.ErrKeyNotFound {
 		return false, nil
 	}
-	return err == nil, b.translateError(err)
+	return err == nil, translateError(err)
 }
 
 func (b *Badger) Delete(ctx context.Context, key []byte) error {
@@ -127,7 +124,7 @@ func (b *Badger) Delete(ctx context.Context, key []byte) error {
 	err := b.db.Update(func(txn *badger.Txn) error {
 		return txn.Delete(key)
 	})
-	return b.translateError(err)
+	return translateError(err)
 }
 
 func (b *Badger) ListPage(ctx context.Context, prefix, after []byte, limit int) ([]Object, []byte, error) {
@@ -169,7 +166,7 @@ func (b *Badger) ListPage(ctx context.Context, prefix, after []byte, limit int) 
 		}
 		return nil
 	})
-	return objects, next, b.translateError(err)
+	return objects, next, translateError(err)
 }
 
 func (b *Badger) ListKeysPage(ctx context.Context, prefix, after []byte, limit int) ([][]byte, []byte, error) {
@@ -205,26 +202,19 @@ func (b *Badger) ListKeysPage(ctx context.Context, prefix, after []byte, limit i
 		}
 		return nil
 	})
-	return keys, next, b.translateError(err)
+	return keys, next, translateError(err)
 }
 
 func (b *Badger) Close() error {
-	return b.translateError(b.db.Close())
+	return translateError(b.db.Close())
 }
 
-func (b *Badger) translateError(err error) error {
+func translateError(err error) error {
 	switch {
 	case errors.Is(err, badger.ErrKeyNotFound):
 		return ErrNotFound
 	case errors.Is(err, badger.ErrDBClosed):
 		return ErrClosed
-	case errors.Is(err, ErrNoSpace):
-		return err
-	case errors.Is(err, syscall.ENOSPC):
-		if b.directory == "" {
-			return fmt.Errorf("%w: %w", ErrNoSpace, err)
-		}
-		return fmt.Errorf("%w in storage directory %q: %w", ErrNoSpace, b.directory, err)
 	default:
 		return err
 	}

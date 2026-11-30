@@ -7,7 +7,6 @@ import (
 	"io"
 	"math/rand"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/mexirica/strata/internal/content/cas"
@@ -56,7 +55,6 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 		phase             teststorage.Phase
 		wantErr           error
 		manifestCommitted bool
-		cause             error
 	}{
 		{name: "read before chunks", readBytes: 0, wantErr: readErr},
 		{name: "read after chunks", readBytes: 768, wantErr: readErr},
@@ -67,11 +65,6 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 		{name: "later chunk after write", readBytes: -1, writeCall: 3, phase: teststorage.After, wantErr: teststorage.ErrInjectedFailure},
 		{name: "manifest before write", readBytes: -1, writeCall: len(split) + 1, phase: teststorage.Before, wantErr: teststorage.ErrInjectedFailure},
 		{name: "manifest after write", readBytes: -1, writeCall: len(split) + 1, phase: teststorage.After, wantErr: teststorage.ErrInjectedFailure, manifestCommitted: true},
-		{name: "no space first chunk", readBytes: -1, writeCall: 1, phase: teststorage.Before, wantErr: syscall.ENOSPC, cause: syscall.ENOSPC},
-		{name: "no space later chunk before write", readBytes: -1, writeCall: 3, phase: teststorage.Before, wantErr: syscall.ENOSPC, cause: syscall.ENOSPC},
-		{name: "no space later chunk after write", readBytes: -1, writeCall: 3, phase: teststorage.After, wantErr: syscall.ENOSPC, cause: syscall.ENOSPC},
-		{name: "no space manifest before commit", readBytes: -1, writeCall: len(split) + 1, phase: teststorage.Before, wantErr: syscall.ENOSPC, cause: syscall.ENOSPC},
-		{name: "no space manifest after commit", readBytes: -1, writeCall: len(split) + 1, phase: teststorage.After, wantErr: syscall.ENOSPC, cause: syscall.ENOSPC, manifestCommitted: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +94,7 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 					var rules []teststorage.Rule
 					if tc.writeCall > 0 {
 						rules = append(rules, teststorage.Rule{
-							Operation: teststorage.OpPutIfNotExists, FailOn: []int{tc.writeCall}, Phase: tc.phase, Once: true, Cause: tc.cause,
+							Operation: teststorage.OpPutIfNotExists, FailOn: []int{tc.writeCall}, Phase: tc.phase, Once: true,
 						})
 					}
 					harness := teststorage.NewHarness(path, rules...)
