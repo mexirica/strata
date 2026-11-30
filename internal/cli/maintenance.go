@@ -15,15 +15,20 @@ func (a *application) gcCommand() *cobra.Command {
 		Short: "Remove unreferenced chunks",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
-				report, err := n.RunGC(cmd.Context(), dryRun)
+			var report maintenance.GCReport
+			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
+				var err error
+				report, err = n.RunGC(cmd.Context(), dryRun)
 				if err != nil {
 					return fmt.Errorf("run garbage collection: %w", err)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "manifests=%d referenced=%d scanned=%d deleted=%d dry_run=%t\n",
-					report.ManifestsScanned, report.ChunksReferenced, report.ChunksScanned, report.ChunksDeleted, dryRun)
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "manifests=%d referenced=%d scanned=%d deleted=%d dry_run=%t\n",
+				report.ManifestsScanned, report.ChunksReferenced, report.ChunksScanned, report.ChunksDeleted, dryRun)
+			return err
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "report without deleting chunks")

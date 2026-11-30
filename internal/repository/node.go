@@ -92,7 +92,9 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*No
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
 	closeOnError := func(err error) (*Node, error) {
-		_ = db.Close()
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close storage after open failure: %w", closeErr))
+		}
 		return nil, err
 	}
 
