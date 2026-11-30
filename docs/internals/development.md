@@ -142,6 +142,9 @@ tests, not by the CLI dependency graph; do not import it from production code.
 - Use `errors.Is(err, ErrInjectedFailure)` to distinguish injected errors from
   domain errors, and `errors.As` with `*InjectedError` to inspect operation,
   call number, and phase. `Once` fires at most once per decorator instance.
+- Set optional `Rule.Cause` to inject a nested syscall or domain error.
+  `InjectedError` preserves both that cause and `ErrInjectedFailure` through
+  `errors.Is`; rules without a cause retain their existing behavior.
 - Concurrent calls have synchronized counters and rule state, but their ordering
   depends on scheduling. Use sequential calls when targeting a specific write.
 - Use `NewHarness` with a temporary directory for persistent tests. `Raw` permits
@@ -169,6 +172,19 @@ files and shared chunks, collects all orphans, and retries without duplication:
 ```bash
 go test -race -run TestFileService_StoreFailureRecovery ./internal/file
 ```
+
+The matrix also injects ENOSPC during chunk and manifest writes, before and after
+commit. Persistent close tests exercise both phases and reopen through Node;
+before-close injection leaves the backend open, so harness cleanup closes it
+without injection. CLI tests inject a close error after actually closing Node
+and verify that mutation success output is suppressed. On Linux the executable
+test directs output to `/dev/full` to verify exit code 1 without filling a disk.
+
+These are deterministic failure-propagation and persisted-state tests, not
+certification of actual filesystem exhaustion or Badger shutdown recovery.
+Badger v4.9.6 discards syscall identities on some error paths; local mapping tests
+verify that such message-only errors are not falsely classified. No dependency
+patch is included, and complete issue #5 acceptance is not claimed.
 
 ### Readability and Technical Contracts
 
