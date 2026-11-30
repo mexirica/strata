@@ -3,7 +3,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/mexirica/strata/internal/repository"
@@ -12,14 +11,10 @@ import (
 
 type application struct {
 	configPath string
-	closeNode  func(*repository.Node) error
 }
 
 func NewRootCommand() *cobra.Command {
-	return newRootCommand(&application{})
-}
-
-func newRootCommand(app *application) *cobra.Command {
+	app := &application{}
 	root := &cobra.Command{
 		Use:           "strata",
 		Short:         "Content-addressed file storage",
@@ -44,7 +39,7 @@ func Execute() error {
 }
 
 // withNode owns the repository lifetime for one command. An operation failure
-// and a close failure are both retained, with the operation failure first.
+// takes precedence over a close failure so the original cause is retained.
 func (a *application) withNode(ctx context.Context, operation func(*repository.Node) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -62,15 +57,8 @@ func (a *application) withNode(ctx context.Context, operation func(*repository.N
 		return fmt.Errorf("open repository: %w", err)
 	}
 	operationErr := operation(n)
-	if closeErr := a.closeRepository(n); closeErr != nil {
-		return errors.Join(operationErr, fmt.Errorf("close repository %q: %w", nodeConfig.DataDir, closeErr))
+	if closeErr := n.Close(); operationErr == nil && closeErr != nil {
+		return fmt.Errorf("close repository: %w", closeErr)
 	}
 	return operationErr
-}
-
-func (a *application) closeRepository(n *repository.Node) error {
-	if a.closeNode != nil {
-		return a.closeNode(n)
-	}
-	return n.Close()
 }

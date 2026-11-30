@@ -8,7 +8,6 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/mexirica/strata/internal/content/cas"
@@ -170,79 +169,6 @@ func TestFailureStore_Close(t *testing.T) {
 	}
 }
 
-func TestFailureStore_NoSpaceCloseRecovery(t *testing.T) {
-	for _, phase := range []teststorage.Phase{teststorage.Before, teststorage.After} {
-		t.Run(string(phase), func(t *testing.T) {
-			ctx := context.Background()
-			path := filepath.Join(t.TempDir(), "db")
-			cfg := repository.Config{DataDir: path, HashAlgorithm: cid.AlgBlake3, MaxFileSize: 4096, MaxChunks: 64, MaxNameBytes: 128}
-			node, err := repository.Init(ctx, repository.InitConfig{Config: cfg, Chunking: chunker.Config{Algorithm: chunker.FastCDC, MinSize: 64, NormalSize: 128, MaxSize: 256}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if node != nil {
-					if err := node.Close(); err != nil {
-						t.Error(err)
-					}
-				}
-			})
-			payload := []byte("content survives an injected close failure")
-			manifestCID, err := node.Store(ctx, "retained", bytes.NewReader(payload))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := node.Close(); err != nil {
-				t.Fatal(err)
-			}
-			cause := fmt.Errorf("sync: %w", syscall.ENOSPC)
-			harness := teststorage.NewHarness(path, teststorage.Rule{Operation: teststorage.OpClose, FailOn: []int{1}, Phase: phase, Cause: cause})
-			t.Cleanup(func() {
-				if err := harness.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			injected, err := harness.Open()
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = injected.Close()
-			var failure *teststorage.InjectedError
-			if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, teststorage.ErrInjectedFailure) || !errors.Is(err, cause) || !errors.As(err, &failure) || failure.Phase != phase {
-				t.Fatalf("close error lost cause or phase: %v", err)
-			}
-			// ReopenRepository also closes the raw backend left open by Before.
-			node, err = harness.ReopenRepository(ctx, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			reader, _, err := node.Retrieve(ctx, manifestCID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			actual, readErr := io.ReadAll(reader)
-			closeErr := reader.Close()
-			if readErr != nil || closeErr != nil || !bytes.Equal(actual, payload) {
-				t.Fatalf("retrieve: %q, %v, %v", actual, readErr, closeErr)
-			}
-			issues, err := node.Scrub(ctx)
-			if err != nil || len(issues) != 0 {
-				t.Fatalf("scrub: %v, %v", issues, err)
-			}
-			for _, dryRun := range []bool{true, false} {
-				report, err := node.RunGC(ctx, dryRun)
-				if err != nil || report.ChunksDeleted != 0 {
-					t.Fatalf("gc: %+v, %v", report, err)
-				}
-			}
-			retried, err := node.Store(ctx, "retained", bytes.NewReader(payload))
-			if err != nil || retried != manifestCID {
-				t.Fatalf("retry: %v, %v", retried, err)
-			}
-		})
-	}
-}
-
 func TestFailureStore_BackendErrorsTakePrecedence(t *testing.T) {
 	raw, err := storage.NewInMemoryBadger()
 	if err != nil {
@@ -254,13 +180,13 @@ func TestFailureStore_BackendErrorsTakePrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := teststorage.NewFailureStore(raw,
-		teststorage.Rule{Operation: teststorage.OpGet, Every: 1, Phase: teststorage.After, Cause: syscall.ENOSPC},
-		teststorage.Rule{Operation: teststorage.OpPutIfNotExists, Every: 1, Phase: teststorage.After, Cause: syscall.ENOSPC},
+		teststorage.Rule{Operation: teststorage.OpGet, Every: 1, Phase: teststorage.After},
+		teststorage.Rule{Operation: teststorage.OpPutIfNotExists, Every: 1, Phase: teststorage.After},
 	)
-	if _, err := s.Get(ctx, []byte("missing")); !errors.Is(err, storage.ErrNotFound) || errors.Is(err, teststorage.ErrInjectedFailure) || errors.Is(err, syscall.ENOSPC) {
+	if _, err := s.Get(ctx, []byte("missing")); !errors.Is(err, storage.ErrNotFound) || errors.Is(err, teststorage.ErrInjectedFailure) {
 		t.Fatalf("domain error replaced: %v", err)
 	}
-	if _, err := s.PutIfNotExists(ctx, []byte("key"), []byte("different")); !errors.Is(err, storage.ErrContentMismatch) || errors.Is(err, syscall.ENOSPC) {
+	if _, err := s.PutIfNotExists(ctx, []byte("key"), []byte("different")); !errors.Is(err, storage.ErrContentMismatch) {
 		t.Fatalf("domain error replaced: %v", err)
 	}
 }

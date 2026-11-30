@@ -14,7 +14,6 @@ the persisted policy is checked against operational write limits.
 `repository.Open` requires existing metadata and constructs the chunker from
 its persisted policy. Neither path rewrites existing metadata. Composition
 failures close Badger; on success the caller owns the Node and must Close it.
-If composition and cleanup both fail, both error causes are retained.
 
 ## Store
 
@@ -53,9 +52,6 @@ harmless orphans eligible for the next successful garbage collection. Shared
 chunks remain reachable; they must not be deleted as rollback. A manifest write
 that commits before reporting an error can leave a complete, retrievable file,
 never an incomplete manifest. Retrying the same name and bytes is idempotent.
-The CLI emits add's CID only after Store and repository Close both succeed.
-An operation error and a close error are returned together, with the operation
-error first. A close failure does not roll back a previously committed file.
 
 ## Retrieve
 
