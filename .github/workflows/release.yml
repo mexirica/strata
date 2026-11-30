@@ -6,20 +6,103 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  pages: write
+  contents: read
+
+concurrency:
+  group: release-publication
+  cancel-in-progress: false
 
 jobs:
-  goreleaser:
+  validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Check out tag commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag still points to the triggering commit
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF}^{commit}")"
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Check modules
+        run: |
+          go mod tidy -diff
+          go mod verify
+
+      - name: Validate workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Check dependency vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... 2>&1 | tee govulncheck.txt
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -timeout=10m -coverprofile=coverage.out ./...
+
+      - name: Check release configuration
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: v2.20.3
+          args: check
+
+      - name: Build snapshot packages without publishing
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish --timeout=10m
+
+      - name: Verify snapshot packages
+        run: bash .github/scripts/check-release.sh
+
+      - name: Upload validation diagnostics
+        if: ${{ !cancelled() && (hashFiles('coverage.out') != '' || hashFiles('govulncheck.txt') != '') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-validation
+          path: |
+            coverage.out
+            govulncheck.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  goreleaser:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag still points to the validated commit
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF}^{commit}")"
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: true
@@ -28,11 +111,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
+          version: v2.20.3
+          args: release --clean --timeout=10m
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
@@ -60,19 +143,21 @@ jobs:
 
       - name: Import GPG key
         id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@v6
+        uses: crazy-max/ghaction-import-gpg@e89d40939c28e39f97cf32126055eeae86ba74ec # v6
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
       - name: Sign CLI APT repository
+        env:
+          GPG_KEY_ID: ${{ steps.import_gpg.outputs.keyid }}
         run: |
           gpg --batch --yes --clearsign -o repo/cli/dists/stable/InRelease repo/cli/dists/stable/Release
           gpg --batch --yes --armor --detach-sign -o repo/cli/dists/stable/Release.gpg repo/cli/dists/stable/Release
-          gpg --armor --export ${{ steps.import_gpg.outputs.keyid }} > repo/cli/public-key.gpg
+          gpg --armor --export "$GPG_KEY_ID" > repo/cli/public-key.gpg
 
       - name: Deploy to GitHub Pages
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4
         with:
           folder: repo
           branch: gh-pages

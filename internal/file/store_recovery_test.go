@@ -91,9 +91,13 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 					if err := node.Close(); err != nil {
 						t.Fatal(err)
 					}
-					harness := teststorage.NewHarness(path, teststorage.Rule{
-						Operation: teststorage.OpPutIfNotExists, FailOn: []int{tc.writeCall}, Phase: tc.phase, Once: true,
-					})
+					var rules []teststorage.Rule
+					if tc.writeCall > 0 {
+						rules = append(rules, teststorage.Rule{
+							Operation: teststorage.OpPutIfNotExists, FailOn: []int{tc.writeCall}, Phase: tc.phase, Once: true,
+						})
+					}
+					harness := teststorage.NewHarness(path, rules...)
 					t.Cleanup(func() {
 						if err := harness.Close(); err != nil {
 							t.Error(err)
