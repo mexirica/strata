@@ -4,6 +4,9 @@ This guide covers the checks and code paths most relevant to internal changes.
 The project requires Go 1.27.1 or newer, uses standard Go tooling, and keeps
 tests beside each package.
 
+See [Code Guidelines](../../CODE_GUIDELINES.md) for code-level design and style
+rules. This guide covers validation commands and implementation checklists.
+
 ## Local Validation
 
 Run the complete suite:

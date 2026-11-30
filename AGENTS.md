@@ -177,6 +177,8 @@ Do not assume that changing a format version automatically provides backward com
 
 ## 6. Go Development Conventions
 
+Follow [Code Guidelines](CODE_GUIDELINES.md) for detailed code conventions.
+
 - Use the Go standard library whenever practical.
 - Follow idiomatic Go.
 - Keep functions focused and responsibilities explicit.
