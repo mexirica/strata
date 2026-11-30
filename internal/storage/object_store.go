@@ -10,7 +10,6 @@ var (
 	ErrNotFound        = errors.New("object not found")
 	ErrClosed          = errors.New("object storage closed")
 	ErrContentMismatch = errors.New("stored object content mismatch")
-	ErrNoSpace         = errors.New("no space left on device")
 )
 
 type ObjectStorage interface {

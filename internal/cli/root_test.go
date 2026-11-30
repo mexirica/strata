@@ -4,110 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
-	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
 	"github.com/mexirica/strata/internal/storage"
 )
-
-func TestCLI_NoSpaceCloseSuppressesSuccess(t *testing.T) {
-	for _, operation := range []string{"add", "remove", "gc", "init"} {
-		t.Run(operation, func(t *testing.T) {
-			directory := t.TempDir()
-			configPath := filepath.Join(directory, "strata.yaml")
-			input := filepath.Join(directory, "input.txt")
-			if err := os.WriteFile(input, []byte("retained content"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			executeCommand(t, "--config", configPath, "init")
-			manifest := strings.TrimSpace(executeCommand(t, "--config", configPath, "add", input))
-			app := &application{closeNode: func(n *repository.Node) error {
-				if err := n.Close(); err != nil {
-					return err
-				}
-				return fmt.Errorf("%w: sync: %w", storage.ErrNoSpace, syscall.ENOSPC)
-			}}
-			command := newRootCommand(app)
-			args := []string{"--config", configPath, operation}
-			if operation == "add" {
-				args = append(args, input)
-			}
-			if operation == "remove" {
-				args = append(args, manifest)
-			}
-			command.SetArgs(args)
-			var output bytes.Buffer
-			command.SetOut(&output)
-			err := command.Execute()
-			dataDir := filepath.Join(directory, ".strata", "data")
-			if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, storage.ErrNoSpace) || !strings.Contains(err.Error(), dataDir) || !strings.Contains(err.Error(), "close repository") {
-				t.Fatalf("missing no-space diagnostic: %v", err)
-			}
-			if output.Len() != 0 {
-				t.Fatalf("success output before close: %q", output.String())
-			}
-			listed := executeCommand(t, "--config", configPath, "list")
-			if operation != "remove" && !strings.Contains(listed, manifest) {
-				t.Fatalf("committed file missing: %q", listed)
-			}
-			if output := executeCommand(t, "--config", configPath, "scrub"); output != "issues=0\n" {
-				t.Fatalf("scrub: %q", output)
-			}
-		})
-	}
-}
-
-func TestCLI_RetainsOperationAndCloseErrors(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "strata.yaml")
-	executeCommand(t, "--config", configPath, "init")
-	primary := errors.New("operation failed")
-	app := &application{configPath: configPath, closeNode: func(n *repository.Node) error {
-		if err := n.Close(); err != nil {
-			return err
-		}
-		return syscall.ENOSPC
-	}}
-	err := app.withNode(context.Background(), func(*repository.Node) error { return primary })
-	if !errors.Is(err, primary) || !errors.Is(err, syscall.ENOSPC) || errors.Is(err, storage.ErrNoSpace) {
-		t.Fatalf("lost operation/close cause: %v", err)
-	}
-	if !strings.HasPrefix(err.Error(), primary.Error()) {
-		t.Fatalf("primary error reordered: %v", err)
-	}
-	executeCommand(t, "--config", configPath, "list")
-}
-
-func TestWriteDestination_NoSpacePreservesExistingFile(t *testing.T) {
-	directory := t.TempDir()
-	destination := filepath.Join(directory, "output.txt")
-	original := []byte("existing destination")
-	if err := os.WriteFile(destination, original, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err := writeDestination(destination, io.MultiReader(strings.NewReader("partial data"), noSpaceReader{}))
-	if !errors.Is(err, syscall.ENOSPC) || errors.Is(err, storage.ErrNoSpace) || !strings.Contains(err.Error(), destination) {
-		t.Fatalf("write error: %v", err)
-	}
-	actual, err := os.ReadFile(destination)
-	if err != nil || !bytes.Equal(actual, original) {
-		t.Fatalf("destination changed: %q, %v", actual, err)
-	}
-	files, err := os.ReadDir(directory)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("temporary file leaked: %v, %v", files, err)
-	}
-}
-
-type noSpaceReader struct{}
-
-func (noSpaceReader) Read([]byte) (int, error) { return 0, syscall.ENOSPC }
 
 func TestCLIWorkflow(t *testing.T) {
 	temporaryDir := t.TempDir()

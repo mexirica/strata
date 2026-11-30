@@ -166,34 +166,6 @@ strata gc
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
 
-### Recovering from a full disk
-
-Commands return exit code 1 on failure. When the underlying error retains
-`ENOSPC`, Strata reports no space left on device and the affected repository,
-configuration, or destination directory. A failure during repository close is
-reported even if the file was already committed; `add` prints its success CID
-only after the repository closes successfully.
-
-1. Stop writes and free space outside the repository, or increase its storage
-   capacity. **Never manually delete Badger files inside `data_dir`.**
-2. After recovering working space, reopen with `strata list` and run
-   `strata scrub` (use your usual `--config` argument). A failed command may have
-   committed a complete file; inspect before retrying.
-3. If reopening or integrity checks fail, stop and retain the data for diagnosis.
-   Do not remove manifests or database files to make GC succeed.
-4. Inspect `strata gc --dry-run` before running `strata gc`. Only unreachable
-   chunks are collectible; shared and committed content must be retained. GC
-   also needs working space, and deleting chunks does not guarantee immediate
-   filesystem space reclamation by Badger.
-5. Retry the same file with the same name and bytes; existing chunks and the
-   identical manifest are reused.
-
-Free-space checks cannot guarantee completion: other processes, quotas, inodes,
-and database maintenance can still cause a write to fail. Badger v4.9.6 also
-converts some errors to text, discarding their syscall cause. Such errors remain
-visible but cannot be reliably classified as `ENOSPC` by Strata. This is an
-existing backend limitation, not a guarantee of complete disk-full handling.
-
 ## Configuration
 
 Running `strata init` creates the default configuration. A complete copy is
