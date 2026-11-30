@@ -36,20 +36,28 @@ type InjectedError struct {
 	Operation Operation
 	Call      int
 	Phase     Phase
+	Cause     error
 }
 
 func (e *InjectedError) Error() string {
-	return fmt.Sprintf(
+	message := fmt.Sprintf(
 		"%s: operation=%s call=%d phase=%s",
 		ErrInjectedFailure,
 		e.Operation,
 		e.Call,
 		e.Phase,
 	)
+	if e.Cause != nil {
+		message += ": " + e.Cause.Error()
+	}
+	return message
 }
 
-func (e *InjectedError) Unwrap() error {
-	return ErrInjectedFailure
+func (e *InjectedError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrInjectedFailure}
+	}
+	return []error{ErrInjectedFailure, e.Cause}
 }
 
 // Rule counts calls per operation, including failed calls. Before prevents the
@@ -62,6 +70,7 @@ type Rule struct {
 	Every     int
 	Phase     Phase
 	Once      bool
+	Cause     error
 }
 
 type FailureStore struct {
@@ -140,6 +149,7 @@ func (s *FailureStore) injected(
 			Operation: op,
 			Call:      call,
 			Phase:     phase,
+			Cause:     rule.Cause,
 		}
 	}
 
