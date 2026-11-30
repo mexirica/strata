@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,14 +27,19 @@ func (a *application) addCommand() *cobra.Command {
 				return fmt.Errorf("open input file: %w", err)
 			}
 			defer file.Close()
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
-				manifestCID, err := n.Store(cmd.Context(), filepath.Base(args[0]), file)
+			var manifestCID cid.CID
+			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
+				var err error
+				manifestCID, err = n.Store(cmd.Context(), filepath.Base(args[0]), file)
 				if err != nil {
 					return fmt.Errorf("add file: %w", err)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), manifestCID.String())
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), manifestCID.String())
+			return err
 		},
 	}
 }
@@ -66,19 +72,22 @@ func writeDestination(destination string, reader io.Reader) error {
 	directory := filepath.Dir(destination)
 	temporary, err := os.CreateTemp(directory, ".strata-get-*")
 	if err != nil {
-		return fmt.Errorf("create destination: %w", err)
+		return fmt.Errorf("create destination %q: %w", destination, err)
 	}
 	temporaryName := temporary.Name()
 	defer os.Remove(temporaryName)
 	if _, err := io.Copy(temporary, reader); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write destination: %w", err)
+		writeErr := fmt.Errorf("write destination %q: %w", destination, err)
+		if closeErr := temporary.Close(); closeErr != nil {
+			return errors.Join(writeErr, fmt.Errorf("close destination %q: %w", destination, closeErr))
+		}
+		return writeErr
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close destination: %w", err)
+		return fmt.Errorf("close destination %q: %w", destination, err)
 	}
 	if err := os.Rename(temporaryName, destination); err != nil {
-		return fmt.Errorf("replace destination: %w", err)
+		return fmt.Errorf("replace destination %q: %w", destination, err)
 	}
 	return nil
 }
@@ -122,13 +131,16 @@ func (a *application) removeCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("parse CID: %w", err)
 			}
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
+			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
 				if err := n.Delete(cmd.Context(), manifestCID); err != nil {
 					return fmt.Errorf("remove file: %w", err)
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), manifestCID.String())
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), manifestCID.String())
+			return err
 		},
 	}
 }
