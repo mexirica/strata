@@ -133,13 +133,15 @@ jobs:
           gzip -9k dists/stable/main/binary-arm64/Packages
 
           cd dists/stable
-          echo "Origin: mexirica" > Release
-          echo "Label: strata-cli" >> Release
-          echo "Suite: stable" >> Release
-          echo "Codename: stable" >> Release
-          echo "Architectures: amd64 arm64" >> Release
-          echo "Components: main" >> Release
-          apt-ftparchive release . >> Release
+          {
+            echo "Origin: mexirica"
+            echo "Label: strata-cli"
+            echo "Suite: stable"
+            echo "Codename: stable"
+            echo "Architectures: amd64 arm64"
+            echo "Components: main"
+            apt-ftparchive release .
+          } > Release
 
       - name: Import GPG key
         id: import_gpg
