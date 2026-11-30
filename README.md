@@ -256,6 +256,8 @@ The configured data directory contains BadgerDB files such as `.sst`, `.vlog`,
 
 See [Project Structure](#project-structure) for the package layout and the
 [development guide](docs/internals/development.md) for focused test commands.
+Follow the [code guidelines](CODE_GUIDELINES.md) for design, Go conventions,
+error handling, ownership, and test style.
 
 Run the complete test suite:
 
