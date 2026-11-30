@@ -113,10 +113,10 @@ func ensureDefaultConfig(path string) error {
 		return fmt.Errorf("encode config: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
+		return fmt.Errorf("create config directory %q: %w", filepath.Dir(path), err)
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("write config: %w", err)
+		return fmt.Errorf("write config %q: %w", path, err)
 	}
 	return nil
 }
