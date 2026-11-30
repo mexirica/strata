@@ -71,6 +71,40 @@ and concurrency loops are not scenario tables.
 
 ## Change Checklists
 
+### Failure Injection and Recovery
+
+[`internal/testkit/storage`](../../internal/testkit/storage) provides a
+`FailureStore` decorator for `storage.ObjectStorage`. It is imported only by
+tests, not by the CLI dependency graph; do not import it from production code.
+
+- Select an operation and one-based call numbers with `Rule.FailOn`, or use
+  `Every` for periodic failures. Counters are independent per operation and
+  include failed calls. Rules are copied, including their call-number slices.
+- `Before` prevents the backend call. `After` injects an error only after a
+  successful backend call, leaving committed writes or deletes intact. Backend
+  errors take precedence over after-phase injection.
+- Use `errors.Is(err, ErrInjectedFailure)` to distinguish injected errors from
+  domain errors, and `errors.As` with `*InjectedError` to inspect operation,
+  call number, and phase. `Once` fires at most once per decorator instance.
+- Concurrent calls have synchronized counters and rule state, but their ordering
+  depends on scheduling. Use sequential calls when targeting a specific write.
+- Use `NewHarness` with a temporary directory for persistent tests. `Raw` permits
+  inspection without consuming injected calls. `Reopen` preserves disk contents
+  but resets counters and rule state, including `Once`.
+- Initialize repository metadata before using `ReopenRepository`. This helper
+  closes raw storage and opens the harness path through `repository.Open`
+  without injection. Use the returned Node's `Retrieve`, `Scrub`, and `RunGC`
+  to verify recovery. Close readers even after EOF, and close the Node before
+  reopening the harness. Harness Close bypasses injection for reliable cleanup.
+
+Examples cover both phases of every operation, backend error precedence,
+concurrent periodic failures, and retrieval, scrub, and GC after a committed
+chunk write reports failure:
+
+```bash
+go test -race ./internal/testkit/storage
+```
+
 ### Readability and Technical Contracts
 
 Use private constants for binary widths and technical limits, deriving offsets
