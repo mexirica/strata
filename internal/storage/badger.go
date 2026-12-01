@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"syscall"
 
 	"github.com/dgraph-io/badger/v4"
@@ -208,6 +209,21 @@ func (b *Badger) ListKeysPage(ctx context.Context, prefix, after []byte, limit i
 	return keys, next, b.translateError(err)
 }
 
+func (b *Badger) Backup(ctx context.Context, w io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cw := &contextWriter{ctx, w}
+	_, err := b.db.Backup(cw, 0)
+	if err != nil {
+		return b.translateError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (b *Badger) Close() error {
 	return b.translateError(b.db.Close())
 }
@@ -228,4 +244,23 @@ func (b *Badger) translateError(err error) error {
 	default:
 		return err
 	}
+}
+
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (cw *contextWriter) Write(p []byte) (int, error) {
+	if err := cw.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := cw.w.Write(p)
+	if err != nil {
+		return n, err
+	}
+	if err := cw.ctx.Err(); err != nil {
+		return n, err
+	}
+	return n, nil
 }

@@ -142,6 +142,36 @@ Logical objects are separated by ASCII prefixes followed by binary CIDs:
 Prefix scans are lexicographically ordered by the binary CID suffix. Pagination
 cursors contain the last CID returned and are exclusive on the next page.
 
+## Backup Artifact Format
+
+The CLI command `strata backup <destination>` appends a fixed extension and
+publishes two files:
+
+- `<destination>.backup.strata`: raw output of Badger's full backup stream
+  (`DB.Backup` with `since=0`);
+- `<destination>.backup.strata.sha256`: checksum sidecar.
+
+The sidecar file contains a single line in the form:
+
+```text
+<hex-sha256>  <artifact-name>
+```
+
+`<artifact-name>` is the base name of `<destination>.backup.strata` (the same
+convention used by common checksum tools). The checksum is computed from the
+exact bytes written to `<destination>.backup.strata`.
+
+Publication is staged through temporary files in the destination directory. Each
+final path is created atomically with a hard link that refuses to replace an
+existing file. The destination filesystem must support hard links. On cancellation
+or any write/publish failure, temporary files are removed and no final artifact is
+published.
+
+The backup stream includes every key/value currently persisted in Badger at the
+snapshot point, including `repository:metadata`, chunk entries, and manifest
+entries. This section documents only the produced backup artifact, not a stable
+restore contract beyond Badger's own backup stream compatibility.
+
 ## Write Semantics
 
 [`storage.Badger`](../../internal/storage/badger.go) enables synchronous

@@ -4,6 +4,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"io"
 )
 
 var (
@@ -21,6 +22,7 @@ type ObjectStorage interface {
 	Delete(ctx context.Context, key []byte) error
 	ListPage(ctx context.Context, prefix, after []byte, limit int) ([]Object, []byte, error)
 	ListKeysPage(ctx context.Context, prefix, after []byte, limit int) ([][]byte, []byte, error)
+	Backup(ctx context.Context, w io.Writer) error
 	Close() error
 }
 
