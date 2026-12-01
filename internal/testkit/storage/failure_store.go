@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	objectstorage "github.com/mexirica/strata/internal/storage"
@@ -20,6 +21,7 @@ const (
 	OpDelete         Operation = "Delete"
 	OpListPage       Operation = "ListPage"
 	OpListKeysPage   Operation = "ListKeysPage"
+	OpBackup         Operation = "Backup"
 	OpClose          Operation = "Close"
 )
 
@@ -284,6 +286,19 @@ func (s *FailureStore) ListKeysPage(
 		return nil, nil, err
 	}
 	return keys, next, nil
+}
+
+func (s *FailureStore) Backup(
+	ctx context.Context,
+	writer io.Writer,
+) error {
+	call, err := s.before(OpBackup)
+	if err != nil {
+		return err
+	}
+
+	err = s.inner.Backup(ctx, writer)
+	return s.after(OpBackup, call, err)
 }
 
 func (s *FailureStore) Close() error {

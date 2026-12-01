@@ -110,6 +110,20 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		return closeOnError(err)
 	}
 
+	files, gc, scrubber, err := buildServices(db, contentHasher, config, storedMetadata)
+	if err != nil {
+		return closeOnError(err)
+	}
+
+	return &Repository{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
+}
+
+func buildServices(
+	db *storage.Badger,
+	contentHasher hasher.Hasher,
+	config Config,
+	storedMetadata metadata.Metadata,
+) (*file.FileService, *maintenance.GarbageCollector, *maintenance.Scrubber, error) {
 	fileChunker, err := chunker.NewCDC(chunker.Config{
 		Algorithm:  storedMetadata.Chunking.Algorithm,
 		MinSize:    storedMetadata.Chunking.MinSize,
@@ -117,11 +131,11 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		MaxSize:    storedMetadata.Chunking.MaxSize,
 	})
 	if err != nil {
-		return closeOnError(fmt.Errorf("create chunker from repository metadata: %w", err))
+		return nil, nil, nil, fmt.Errorf("create chunker from repository metadata: %w", err)
 	}
 	casStore, err := cas.NewCAS(db, contentHasher, cas.Config{MaxObjectSize: int64(storedMetadata.Chunking.MaxSize)})
 	if err != nil {
-		return closeOnError(fmt.Errorf("create CAS: %w", err))
+		return nil, nil, nil, fmt.Errorf("create CAS: %w", err)
 	}
 	maxManifestSize := manifestFixedSize + config.MaxNameBytes + manifestReferenceSize*config.MaxChunks
 	manifestStore, err := file.NewManifestStore(db, contentHasher, file.ManifestConfig{
@@ -131,7 +145,7 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		MaxPageSize:     maintenancePageSize,
 	})
 	if err != nil {
-		return closeOnError(fmt.Errorf("create manifest store: %w", err))
+		return nil, nil, nil, fmt.Errorf("create manifest store: %w", err)
 	}
 	files, err := file.NewFileService(fileChunker, casStore, manifestStore, file.Config{
 		MaxFileSize:  config.MaxFileSize,
@@ -139,18 +153,18 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		MaxNameBytes: config.MaxNameBytes,
 	})
 	if err != nil {
-		return closeOnError(fmt.Errorf("create file service: %w", err))
+		return nil, nil, nil, fmt.Errorf("create file service: %w", err)
 	}
 	gc, err := maintenance.NewGarbageCollector(casStore, manifestStore, maintenancePageSize)
 	if err != nil {
-		return closeOnError(fmt.Errorf("create garbage collector: %w", err))
+		return nil, nil, nil, fmt.Errorf("create garbage collector: %w", err)
 	}
 	scrubber, err := maintenance.NewScrubber(casStore, manifestStore, maintenancePageSize)
 	if err != nil {
-		return closeOnError(fmt.Errorf("create scrubber: %w", err))
+		return nil, nil, nil, fmt.Errorf("create scrubber: %w", err)
 	}
 
-	return &Repository{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
+	return files, gc, scrubber, nil
 }
 
 // loadMetadata validates write limits before creating new metadata. For an
@@ -208,55 +222,63 @@ func validateWriteLimits(config Config, chunking metadata.Chunking) error {
 	return nil
 }
 
-func (n *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.files.Store(ctx, name, reader)
+func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.files.Store(ctx, name, reader)
 }
 
 // Retrieve holds a shared repository lock for the stream's lifetime. Callers
 // must Close even after EOF to release it and allow GC or repository shutdown.
-func (n *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
-	n.mu.RLock()
-	reader, manifest, err := n.files.Retrieve(ctx, manifestCID)
+func (r *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
+	r.mu.RLock()
+	reader, manifest, err := r.files.Retrieve(ctx, manifestCID)
 	if err != nil {
-		n.mu.RUnlock()
+		r.mu.RUnlock()
 		return nil, nil, err
 	}
-	return &lockedReader{ReadCloser: reader, unlock: n.mu.RUnlock}, manifest, nil
+	return &lockedReader{ReadCloser: reader, unlock: r.mu.RUnlock}, manifest, nil
 }
 
-func (n *Repository) Delete(ctx context.Context, manifestCID cid.CID) error {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.files.Delete(ctx, manifestCID)
+func (r *Repository) Delete(ctx context.Context, manifestCID cid.CID) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.files.Delete(ctx, manifestCID)
 }
 
-func (n *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]file.StoredManifest, *cid.CID, error) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.files.List(ctx, after, limit)
+func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]file.StoredManifest, *cid.CID, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.files.List(ctx, after, limit)
 }
 
-func (n *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.gc.Run(ctx, dryRun)
+func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gc.Run(ctx, dryRun)
 }
 
-func (n *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.scrubber.Run(ctx)
+func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.scrubber.Run(ctx)
 }
 
-func (n *Repository) Close() error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.closeOnce.Do(func() {
-		n.closeErr = n.storage.Close()
+// Backup uses an exclusive lock to provide one repository-wide temporal
+// snapshot across manifests, chunks, and metadata during stream export.
+func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.storage.Backup(ctx, writer)
+}
+
+func (r *Repository) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closeOnce.Do(func() {
+		r.closeErr = r.storage.Close()
 	})
-	return n.closeErr
+	return r.closeErr
 }
 
 type lockedReader struct {
