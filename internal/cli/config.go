@@ -57,7 +57,7 @@ func loadConfig(path string) (config, error) {
 	return cfg, nil
 }
 
-func (c config) nodeConfig() (repository.Config, error) {
+func (c config) repositoryConfig() (repository.Config, error) {
 	var algorithm cid.Algorithm
 	switch strings.ToLower(c.HashAlgorithm) {
 	case "blake3":

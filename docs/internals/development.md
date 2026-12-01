@@ -152,8 +152,8 @@ tests, not by the CLI dependency graph; do not import it from production code.
   but resets counters and rule state, including `Once`.
 - Initialize repository metadata before using `ReopenRepository`. This helper
   closes raw storage and opens the harness path through `repository.Open`
-  without injection. Use the returned Node's `Retrieve`, `Scrub`, and `RunGC`
-  to verify recovery. Close readers even after EOF, and close the Node before
+  without injection. Use the returned Repository's `Retrieve`, `Scrub`, and `RunGC`
+  to verify recovery. Close readers even after EOF, and close the Repository before
   reopening the harness. Harness Close bypasses injection for reliable cleanup.
 
 Examples cover both phases of every operation, backend error precedence,
@@ -166,7 +166,7 @@ go test -race ./internal/testkit/storage
 
 The interrupted-add recovery matrix exercises source-read failures, chunk-count
 limits during splitting, chunk writes, and manifest writes (before and after
-commit). It reopens persistent storage through Node, verifies complete published
+commit). It reopens persistent storage through Repository, verifies complete published
 files and shared chunks, collects all orphans, and retries without duplication:
 
 ```bash
@@ -174,9 +174,9 @@ go test -race -run TestFileService_StoreFailureRecovery ./internal/file
 ```
 
 The matrix also injects ENOSPC during chunk and manifest writes, before and after
-commit. Persistent close tests exercise both phases and reopen through Node;
+commit. Persistent close tests exercise both phases and reopen through Repository;
 before-close injection leaves the backend open, so harness cleanup closes it
-without injection. CLI tests inject a close error after actually closing Node
+without injection. CLI tests inject a close error after actually closing Repository
 and verify that mutation success output is suppressed. On Linux the executable
 test directs output to `/dev/full` to verify exit code 1 without filling a disk.
 

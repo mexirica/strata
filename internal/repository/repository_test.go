@@ -227,7 +227,7 @@ func TestFailedInitDoesNotPersistChunking(t *testing.T) {
 	}
 }
 
-func TestNode_StoreRetrieveDeleteGCAndScrub(t *testing.T) {
+func TestRepository_StoreRetrieveDeleteGCAndScrub(t *testing.T) {
 	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -274,7 +274,7 @@ func TestNode_StoreRetrieveDeleteGCAndScrub(t *testing.T) {
 	}
 }
 
-func TestNode_ReopenPreservesEmptyAndMultichunkFiles(t *testing.T) {
+func TestRepository_ReopenPreservesEmptyAndMultichunkFiles(t *testing.T) {
 	ctx := context.Background()
 	dataDir := filepath.Join(t.TempDir(), "data")
 	n, err := repository.Init(ctx, validInitConfig(dataDir))
@@ -423,7 +423,7 @@ func TestNode_ReopenPreservesEmptyAndMultichunkFiles(t *testing.T) {
 	}
 }
 
-func TestNode_GCWaitsForOpenRetrieval(t *testing.T) {
+func TestRepository_GCWaitsForOpenRetrieval(t *testing.T) {
 	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -461,7 +461,7 @@ func TestNode_GCWaitsForOpenRetrieval(t *testing.T) {
 	}
 }
 
-func TestNode_GCConcurrentWithStoreRetrieveAndDelete(t *testing.T) {
+func TestRepository_GCConcurrentWithStoreRetrieveAndDelete(t *testing.T) {
 	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
 	if err != nil {
 		t.Fatalf("New: %v", err)

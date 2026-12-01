@@ -1,11 +1,11 @@
 # Concurrency and Integrity
 
-Strata combines repository-wide coordination in `repository.Node` with
+Strata combines repository-wide coordination in `repository.Repository` with
 content-level verification in the manifest and CAS stores.
 
-## Node Locking
+## Repository Locking
 
-`Node` owns an `sync.RWMutex` and applies it as follows:
+`Repository` owns an `sync.RWMutex` and applies it as follows:
 
 | Operation | Lock | Duration |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ The atomic unit is one storage operation, not one file:
 - manifest insertion is atomic only after all chunks exist;
 - manifest deletion is one transaction;
 - each scan page has its own Badger read snapshot;
-- garbage collection's node lock stabilizes facade reachability, but its pages
+- garbage collection's repository lock stabilizes facade reachability, but its pages
   do not form one database transaction;
 - scrub uses a shared lock and may observe concurrent stores or deletes across
   pages.
@@ -111,14 +111,14 @@ complete commit followed by an error. See the README recovery procedure.
 
 ## Process Boundary
 
-The node lock coordinates goroutines in one process only. Badger provides its
+The repository lock coordinates goroutines in one process only. Badger provides its
 own directory lock, and the supported operational model is one Strata process
 per repository. There is no cross-process operation protocol or distributed
 lease.
 
 ## Configuration Validation
 
-[`repository.Init` and `repository.Open`](../../internal/repository/node.go)
+[`repository.Init` and `repository.Open`](../../internal/repository/repository.go)
 reject unsafe or unrepresentable configurations. Init validates requested
 chunking; Open validates and uses chunking loaded from immutable metadata.
 Checks include:

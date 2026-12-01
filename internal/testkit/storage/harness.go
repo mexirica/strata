@@ -47,19 +47,19 @@ func (h *Harness) Reopen() (*FailureStore, error) {
 }
 
 // ReopenRepository closes injected storage and opens the same path without
-// injection, validating persisted metadata. The caller owns the returned Node
-// and must close it before reopening the harness. Use Node.Retrieve, Scrub, and
+// injection, validating persisted metadata. The caller owns the returned Repository
+// and must close it before reopening the harness. Use Repository.Retrieve, Scrub, and
 // RunGC to verify recovery through the production repository boundary.
-func (h *Harness) ReopenRepository(ctx context.Context, config repository.Config) (*repository.Node, error) {
+func (h *Harness) ReopenRepository(ctx context.Context, config repository.Config) (*repository.Repository, error) {
 	if err := h.Close(); err != nil {
 		return nil, fmt.Errorf("close test storage before repository reopen: %w", err)
 	}
 	config.DataDir = h.path
-	node, err := repository.Open(ctx, config)
+	repo, err := repository.Open(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("reopen test repository: %w", err)
 	}
-	return node, nil
+	return repo, nil
 }
 
 func (h *Harness) Raw() *objectstorage.Badger {

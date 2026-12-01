@@ -22,7 +22,7 @@ func (a *application) initCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nodeConfig, err := cfg.nodeConfig()
+			repoConfig, err := cfg.repositoryConfig()
 			if err != nil {
 				return err
 			}
@@ -31,14 +31,14 @@ func (a *application) initCommand() *cobra.Command {
 				return err
 			}
 			n, err := repository.Init(cmd.Context(), repository.InitConfig{
-				Config:   nodeConfig,
+				Config:   repoConfig,
 				Chunking: initChunking,
 			})
 			if err != nil {
 				return fmt.Errorf("initialize repository: %w", err)
 			}
 			if err := a.closeRepository(n); err != nil {
-				return fmt.Errorf("close repository %q: %w", nodeConfig.DataDir, err)
+				return fmt.Errorf("close repository %q: %w", repoConfig.DataDir, err)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "initialized repository in %s\n", cfg.DataDir)
 			return err

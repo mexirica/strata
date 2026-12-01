@@ -1,6 +1,6 @@
 # Data Flows
 
-This guide follows the high-level operations from `repository.Node` to persisted
+This guide follows the high-level operations from `repository.Repository` to persisted
 objects. Storage and retrieval are streaming; neither requires the complete
 file in memory.
 
@@ -13,7 +13,7 @@ the persisted policy is checked against operational write limits.
 
 `repository.Open` requires existing metadata and constructs the chunker from
 its persisted policy. Neither path rewrites existing metadata. Composition
-failures close Badger; on success the caller owns the Node and must Close it.
+failures close Badger; on success the caller owns the Repository and must Close it.
 If composition and cleanup both fail, both error causes are retained.
 
 ## Store
@@ -21,15 +21,15 @@ If composition and cleanup both fail, both error causes are retained.
 ```mermaid
 sequenceDiagram
     participant Caller
-    participant Node
+    participant Repository
     participant FileService
     participant FastCDC
     participant CAS
     participant ManifestStore
 
-    Caller->>Node: Store(ctx, name, reader)
-    Node->>Node: acquire shared lock
-    Node->>FileService: Store
+    Caller->>Repository: Store(ctx, name, reader)
+    Repository->>Repository: acquire shared lock
+    Repository->>FileService: Store
     FileService->>FastCDC: Split(reader)
     loop each chunk
         FastCDC-->>FileService: raw bytes
@@ -62,24 +62,24 @@ error first. A close failure does not roll back a previously committed file.
 ```mermaid
 sequenceDiagram
     participant Caller
-    participant Node
+    participant Repository
     participant FileService
     participant ManifestStore
     participant CAS
 
-    Caller->>Node: Retrieve(ctx, manifest CID)
-    Node->>Node: acquire shared lock
-    Node->>FileService: Retrieve
+    Caller->>Repository: Retrieve(ctx, manifest CID)
+    Repository->>Repository: acquire shared lock
+    Repository->>FileService: Retrieve
     FileService->>ManifestStore: Get and verify manifest
-    Node-->>Caller: locked streaming reader
+    Repository-->>Caller: locked streaming reader
     loop ordered [CID, size] references
         FileService->>CAS: Get and verify chunk
         CAS-->>FileService: verified bytes
         FileService->>FileService: check reference length and total bound
         FileService-->>Caller: stream bytes through io.Pipe
     end
-    Caller->>Node: Close reader
-    Node->>Node: cancel producer and release lock
+    Caller->>Repository: Close reader
+    Repository->>Repository: cancel producer and release lock
 ```
 
 The producer rejects a chunk whose length differs from its reference before
@@ -88,7 +88,7 @@ and requires the final reconstructed size to match exactly. Errors may therefore
 surface while the caller reads, not only when `Retrieve` returns.
 
 The returned reader must be closed even after EOF or when the caller stops early.
-Closing cancels the producer goroutine and releases the node lock exactly once.
+Closing cancels the producer goroutine and releases the repository lock exactly once.
 
 ## List
 
@@ -98,7 +98,7 @@ key to determine whether another page exists. Every result is loaded,
 hash-verified, and decoded; one corrupt manifest aborts the page rather than
 returning untrusted metadata.
 
-The node and CLI use pages of at most 1,000 manifests.
+The repository facade and CLI use pages of at most 1,000 manifests.
 
 ## Delete
 
@@ -110,7 +110,7 @@ Chunk reclamation belongs exclusively to garbage collection.
 
 ```mermaid
 flowchart TD
-    Start[Acquire exclusive node lock] --> Mark[Page through verified manifests]
+    Start[Acquire exclusive repository lock] --> Mark[Page through verified manifests]
     Mark --> Live[Build in-memory set of referenced chunk CIDs]
     Live --> Sweep[Page through chunk keys]
     Sweep --> Check{CID in live set?}

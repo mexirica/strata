@@ -11,8 +11,8 @@ import (
 )
 
 type application struct {
-	configPath string
-	closeNode  func(*repository.Node) error
+	configPath          string
+	closeRepositoryFunc func(*repository.Repository) error
 }
 
 func NewRootCommand() *cobra.Command {
@@ -43,9 +43,9 @@ func Execute() error {
 	return NewRootCommand().Execute()
 }
 
-// withNode owns the repository lifetime for one command. An operation failure
+// withRepository owns the repository lifetime for one command. An operation failure
 // and a close failure are both retained, with the operation failure first.
-func (a *application) withNode(ctx context.Context, operation func(*repository.Node) error) error {
+func (a *application) withRepository(ctx context.Context, operation func(*repository.Repository) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -53,24 +53,24 @@ func (a *application) withNode(ctx context.Context, operation func(*repository.N
 	if err != nil {
 		return err
 	}
-	nodeConfig, err := cfg.nodeConfig()
+	repoConfig, err := cfg.repositoryConfig()
 	if err != nil {
 		return err
 	}
-	n, err := repository.Open(ctx, nodeConfig)
+	repo, err := repository.Open(ctx, repoConfig)
 	if err != nil {
 		return fmt.Errorf("open repository: %w", err)
 	}
-	operationErr := operation(n)
-	if closeErr := a.closeRepository(n); closeErr != nil {
-		return errors.Join(operationErr, fmt.Errorf("close repository %q: %w", nodeConfig.DataDir, closeErr))
+	operationErr := operation(repo)
+	if closeErr := a.closeRepository(repo); closeErr != nil {
+		return errors.Join(operationErr, fmt.Errorf("close repository %q: %w", repoConfig.DataDir, closeErr))
 	}
 	return operationErr
 }
 
-func (a *application) closeRepository(n *repository.Node) error {
-	if a.closeNode != nil {
-		return a.closeNode(n)
+func (a *application) closeRepository(repo *repository.Repository) error {
+	if a.closeRepositoryFunc != nil {
+		return a.closeRepositoryFunc(repo)
 	}
-	return n.Close()
+	return repo.Close()
 }
