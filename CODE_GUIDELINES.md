@@ -31,7 +31,7 @@ Storage integrity and compatibility take precedence over stylistic preferences.
   [architecture guide](docs/internals/architecture.md) for dependency direction.
 - Keep CLI commands responsible for arguments, configuration, local file I/O,
   and presentation. Do not put storage policy in command handlers.
-- Use `repository.Node` for production repository operations so lifecycle and
+- Use `repository.Repository` for production repository operations so lifecycle and
   locking guarantees are preserved.
 - Prefer explicit dependency construction. Avoid globals, service locators,
   and dependencies added for hypothetical future features.
@@ -117,7 +117,7 @@ Storage integrity and compatibility take precedence over stylistic preferences.
   Avoid changing lock scopes or adding parallel work without examining lifetime
   and atomicity guarantees.
 - Do not hold locks across unrelated work. Keep GC exclusive with facade
-  operations and remember that node locks coordinate only one process.
+  operations and remember that repository locks coordinate only one process.
 - See [concurrency and integrity](docs/internals/concurrency-and-integrity.md)
   for the operation-specific lock and failure contracts.
 

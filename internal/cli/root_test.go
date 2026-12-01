@@ -28,7 +28,7 @@ func TestCLI_NoSpaceCloseSuppressesSuccess(t *testing.T) {
 			}
 			executeCommand(t, "--config", configPath, "init")
 			manifest := strings.TrimSpace(executeCommand(t, "--config", configPath, "add", input))
-			app := &application{closeNode: func(n *repository.Node) error {
+			app := &application{closeRepositoryFunc: func(n *repository.Repository) error {
 				if err := n.Close(); err != nil {
 					return err
 				}
@@ -68,13 +68,13 @@ func TestCLI_RetainsOperationAndCloseErrors(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "strata.yaml")
 	executeCommand(t, "--config", configPath, "init")
 	primary := errors.New("operation failed")
-	app := &application{configPath: configPath, closeNode: func(n *repository.Node) error {
+	app := &application{configPath: configPath, closeRepositoryFunc: func(n *repository.Repository) error {
 		if err := n.Close(); err != nil {
 			return err
 		}
 		return syscall.ENOSPC
 	}}
-	err := app.withNode(context.Background(), func(*repository.Node) error { return primary })
+	err := app.withRepository(context.Background(), func(*repository.Repository) error { return primary })
 	if !errors.Is(err, primary) || !errors.Is(err, syscall.ENOSPC) || errors.Is(err, storage.ErrNoSpace) {
 		t.Fatalf("lost operation/close cause: %v", err)
 	}

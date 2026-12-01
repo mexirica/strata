@@ -16,7 +16,7 @@ func (a *application) gcCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report maintenance.GCReport
-			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
+			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				var err error
 				report, err = n.RunGC(cmd.Context(), dryRun)
 				if err != nil {
@@ -41,7 +41,7 @@ func (a *application) scrubCommand() *cobra.Command {
 		Short: "Check repository integrity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
+			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				issues, err := n.Scrub(cmd.Context())
 				if err != nil {
 					return fmt.Errorf("scrub repository: %w", err)

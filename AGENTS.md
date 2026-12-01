@@ -71,7 +71,7 @@ Follow the existing layered architecture and dependency direction.
 - Keep BadgerDB-specific behavior inside `internal/storage`.
 - Do not introduce direct BadgerDB dependencies into higher-level services.
 - Keep CLI commands thin. Business and storage logic belong in internal packages.
-- Use `repository.Node` as the repository coordination and lifecycle boundary.
+- Use `repository.Repository` as the repository coordination and lifecycle boundary.
 - Avoid global state and service locators.
 - Avoid unnecessary interfaces and abstractions.
 - Follow existing package boundaries unless there is a concrete architectural reason to change them.
@@ -126,12 +126,12 @@ These invariants must be preserved unless an explicitly approved design changes 
 
 ### Repository Coordination
 
-- Store, retrieve, delete, list, and scrub use shared node locks and may overlap.
-- Garbage collection and repository Close require exclusive node locks and wait
+- Store, retrieve, delete, list, and scrub use shared repository locks and may overlap.
+- Garbage collection and repository Close require exclusive repository locks and wait
   for active operations, including open retrieval readers.
-- Keep production operations behind `repository.Node`; direct lower-level calls
+- Keep production operations behind `repository.Repository`; direct lower-level calls
   do not provide repository-wide coordination.
-- Node locks coordinate one process only. Do not infer cross-process guarantees
+- Repository locks coordinate one process only. Do not infer cross-process guarantees
   or a stable cross-page snapshot from them.
 
 ### Garbage Collection
@@ -141,7 +141,7 @@ These invariants must be preserved unless an explicitly approved design changes 
 - Marking must complete successfully before sweeping starts.
 - If reachability is uncertain, retain data.
 - Preserve dry-run semantics.
-- Keep collection mutually exclusive with repository operations through Node.
+- Keep collection mutually exclusive with repository operations through Repository.
 
 ## 5. Persisted Data and Compatibility
 

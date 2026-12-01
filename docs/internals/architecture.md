@@ -7,10 +7,10 @@ thin adapter; storage policy and integrity checks live below it.
 
 ```mermaid
 flowchart TD
-    CLI[cmd/cli + internal/cli] --> Node[internal/repository]
-    Node --> FileService[internal/file.FileService]
-    Node --> Metadata[internal/repository/metadata]
-    Node --> Maintenance[internal/maintenance]
+    CLI[cmd/cli + internal/cli] --> Repository[internal/repository]
+    Repository --> FileService[internal/file.FileService]
+    Repository --> Metadata[internal/repository/metadata]
+    Repository --> Maintenance[internal/maintenance]
     FileService --> Chunker[internal/content/chunker]
     FileService --> CAS[internal/content/cas]
     FileService --> Manifests[internal/file.ManifestStore]
@@ -26,7 +26,7 @@ flowchart TD
 ```
 
 Dependencies point from orchestration toward storage primitives. The
-composition roots are [`repository.Init` and `repository.Open`](../../internal/repository/node.go),
+composition roots are [`repository.Init` and `repository.Open`](../../internal/repository/repository.go),
 which validate configuration, open Badger, validate persisted metadata, and wire
 concrete implementations together. Initialization creates immutable metadata
 only for an empty repository; reopening uses its persisted chunking policy.
@@ -62,7 +62,7 @@ manifests. `cas.CAS` owns chunk identity. `file.ManifestStore` owns manifest
 identity and serialization. `file.FileService` coordinates both stores
 without depending on Badger directly.
 
-`repository.Node` is the concurrency boundary. Calling lower-level services directly
+`repository.Repository` is the concurrency boundary. Calling lower-level services directly
 bypasses its repository-wide coordination and is intended only for focused
 tests or future composition work.
 
@@ -109,7 +109,7 @@ lifecycle to Cobra command execution.
 ## Deliberate Limits
 
 - The repository is local and single-process.
-- A CLI invocation opens and closes a node for one command.
+- A CLI invocation opens and closes a repository for one command.
 - Repository format and chunking configuration are stored in immutable
     repository metadata; invocation preferences and write limits are not.
 - There is no schema migration or repository-format negotiation layer.

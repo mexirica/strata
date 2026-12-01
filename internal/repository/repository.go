@@ -29,7 +29,7 @@ const (
 	manifestOverflowReserve = manifestFixedSize
 )
 
-var ErrInvalidConfig = errors.New("invalid node config")
+var ErrInvalidConfig = errors.New("invalid repository config")
 
 type Config struct {
 	DataDir       string
@@ -44,7 +44,7 @@ type InitConfig struct {
 	Chunking chunker.Config
 }
 
-type Node struct {
+type Repository struct {
 	mu        sync.RWMutex
 	storage   *storage.Badger
 	files     *file.FileService
@@ -56,7 +56,7 @@ type Node struct {
 
 // Init creates metadata only in an empty repository, or checks compatibility
 // with existing metadata. Persisted chunking is immutable across repeated init.
-func Init(ctx context.Context, config InitConfig) (*Node, error) {
+func Init(ctx context.Context, config InitConfig) (*Repository, error) {
 	if err := validateConfig(config.Config); err != nil {
 		return nil, err
 	}
@@ -73,15 +73,15 @@ func Init(ctx context.Context, config InitConfig) (*Node, error) {
 }
 
 // Open requires existing metadata and uses its chunking policy, not process
-// defaults. The returned Node owns storage and must be closed by the caller.
-func Open(ctx context.Context, config Config) (*Node, error) {
+// defaults. The returned Repository owns storage and must be closed by the caller.
+func Open(ctx context.Context, config Config) (*Repository, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
 	return open(ctx, config, nil)
 }
 
-func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Node, error) {
+func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Repository, error) {
 	contentHasher, err := hasher.ForAlgorithm(config.HashAlgorithm)
 	if err != nil {
 		return nil, fmt.Errorf("create hasher: %w", err)
@@ -91,7 +91,7 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*No
 	if err != nil {
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
-	closeOnError := func(err error) (*Node, error) {
+	closeOnError := func(err error) (*Repository, error) {
 		if closeErr := db.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("close storage after open failure: %w", closeErr))
 		}
@@ -150,7 +150,7 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*No
 		return closeOnError(fmt.Errorf("create scrubber: %w", err))
 	}
 
-	return &Node{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
+	return &Repository{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
 }
 
 // loadMetadata validates write limits before creating new metadata. For an
@@ -208,7 +208,7 @@ func validateWriteLimits(config Config, chunking metadata.Chunking) error {
 	return nil
 }
 
-func (n *Node) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+func (n *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.files.Store(ctx, name, reader)
@@ -216,7 +216,7 @@ func (n *Node) Store(ctx context.Context, name string, reader io.Reader) (cid.CI
 
 // Retrieve holds a shared repository lock for the stream's lifetime. Callers
 // must Close even after EOF to release it and allow GC or repository shutdown.
-func (n *Node) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
+func (n *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
 	n.mu.RLock()
 	reader, manifest, err := n.files.Retrieve(ctx, manifestCID)
 	if err != nil {
@@ -226,31 +226,31 @@ func (n *Node) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser
 	return &lockedReader{ReadCloser: reader, unlock: n.mu.RUnlock}, manifest, nil
 }
 
-func (n *Node) Delete(ctx context.Context, manifestCID cid.CID) error {
+func (n *Repository) Delete(ctx context.Context, manifestCID cid.CID) error {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.files.Delete(ctx, manifestCID)
 }
 
-func (n *Node) List(ctx context.Context, after *cid.CID, limit int) ([]file.StoredManifest, *cid.CID, error) {
+func (n *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]file.StoredManifest, *cid.CID, error) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.files.List(ctx, after, limit)
 }
 
-func (n *Node) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
+func (n *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.gc.Run(ctx, dryRun)
 }
 
-func (n *Node) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
+func (n *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.scrubber.Run(ctx)
 }
 
-func (n *Node) Close() error {
+func (n *Repository) Close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.closeOnce.Do(func() {

@@ -28,7 +28,7 @@ func (a *application) addCommand() *cobra.Command {
 			}
 			defer file.Close()
 			var manifestCID cid.CID
-			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
+			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				var err error
 				manifestCID, err = n.Store(cmd.Context(), filepath.Base(args[0]), file)
 				if err != nil {
@@ -54,7 +54,7 @@ func (a *application) getCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("parse CID: %w", err)
 			}
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
+			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				reader, _, err := n.Retrieve(cmd.Context(), manifestCID)
 				if err != nil {
 					return fmt.Errorf("retrieve file: %w", err)
@@ -98,7 +98,7 @@ func (a *application) listCommand() *cobra.Command {
 		Short: "List stored files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.withNode(cmd.Context(), func(n *repository.Node) error {
+			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 				fmt.Fprintln(writer, "CID\tSIZE\tNAME")
 				var cursor *cid.CID
@@ -131,7 +131,7 @@ func (a *application) removeCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("parse CID: %w", err)
 			}
-			if err := a.withNode(cmd.Context(), func(n *repository.Node) error {
+			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				if err := n.Delete(cmd.Context(), manifestCID); err != nil {
 					return fmt.Errorf("remove file: %w", err)
 				}

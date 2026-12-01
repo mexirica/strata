@@ -278,9 +278,9 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 	}
 }
 
-func assertRecoveredFile(t *testing.T, node *repository.Node, manifestCID cid.CID, want []byte) {
+func assertRecoveredFile(t *testing.T, repo *repository.Repository, manifestCID cid.CID, want []byte) {
 	t.Helper()
-	reader, _, err := node.Retrieve(context.Background(), manifestCID)
+	reader, _, err := repo.Retrieve(context.Background(), manifestCID)
 	if err != nil {
 		t.Fatal(err)
 	}
