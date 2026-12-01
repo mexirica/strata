@@ -161,9 +161,11 @@ The sidecar file contains a single line in the form:
 convention used by common checksum tools). The checksum is computed from the
 exact bytes written to `<destination>.backup.strata`.
 
-Publication is staged through temporary files in the destination directory and
-renamed atomically. On cancellation or any write/publish failure, temporary
-files are removed and no final artifact is published.
+Publication is staged through temporary files in the destination directory. Each
+final path is created atomically with a hard link that refuses to replace an
+existing file. The destination filesystem must support hard links. On cancellation
+or any write/publish failure, temporary files are removed and no final artifact is
+published.
 
 The backup stream includes every key/value currently persisted in Badger at the
 snapshot point, including `repository:metadata`, chunk entries, and manifest
