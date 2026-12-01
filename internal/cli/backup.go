@@ -14,13 +14,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func getBackupDestination(destination string) string {
+	return destination + ".backup.strata"
+}
+
 func (a *application) backupCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "backup <destination>",
-		Short: "Create a consistent repository backup artifact",
+		Use:   "backup <destination-base>",
+		Short: "Create a consistent backup as <destination-base>.backup.strata",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			destination := args[0]
+			destination := getBackupDestination(args[0])
 			sumHex, err := a.runBackup(cmd.Context(), destination)
 			if err != nil {
 				return err

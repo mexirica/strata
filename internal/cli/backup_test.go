@@ -19,8 +19,9 @@ func TestCLIBackup_EmptyRepositoryWritesMetadataOnly(t *testing.T) {
 	configPath := filepath.Join(tempDir, "strata.yaml")
 	executeCommand(t, "--config", configPath, "init")
 
-	destination := filepath.Join(tempDir, "empty.backup")
-	output := executeCommand(t, "--config", configPath, "backup", destination)
+	baseDestination := filepath.Join(tempDir, "empty")
+	destination := getBackupDestination(baseDestination)
+	output := executeCommand(t, "--config", configPath, "backup", baseDestination)
 	if !strings.HasPrefix(output, "backup="+destination+" sha256=") {
 		t.Fatalf("unexpected backup output: %q", output)
 	}
@@ -56,8 +57,9 @@ func TestCLIBackup_PopulatedRepositoryIncludesManifestsAndChunks(t *testing.T) {
 	}
 	executeCommand(t, "--config", configPath, "add", inputPath)
 
-	destination := filepath.Join(tempDir, "populated.backup")
-	executeCommand(t, "--config", configPath, "backup", destination)
+	baseDestination := filepath.Join(tempDir, "populated")
+	destination := getBackupDestination(baseDestination)
+	executeCommand(t, "--config", configPath, "backup", baseDestination)
 
 	verifyBackupChecksumFile(t, destination)
 	report := loadBackupReport(t, destination)
@@ -77,9 +79,10 @@ func TestCLIBackup_CanceledContextDoesNotPublishArtifacts(t *testing.T) {
 	configPath := filepath.Join(tempDir, "strata.yaml")
 	executeCommand(t, "--config", configPath, "init")
 
-	destination := filepath.Join(tempDir, "cancelled.backup")
+	baseDestination := filepath.Join(tempDir, "cancelled")
+	destination := getBackupDestination(baseDestination)
 	command := NewRootCommand()
-	command.SetArgs([]string{"--config", configPath, "backup", destination})
+	command.SetArgs([]string{"--config", configPath, "backup", baseDestination})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

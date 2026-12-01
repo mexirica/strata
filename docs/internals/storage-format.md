@@ -144,11 +144,12 @@ cursors contain the last CID returned and are exclusive on the next page.
 
 ## Backup Artifact Format
 
-The CLI command `strata backup <destination>` publishes two files:
+The CLI command `strata backup <destination>` appends a fixed extension and
+publishes two files:
 
-- `<destination>`: raw output of Badger's full backup stream (`DB.Backup` with
-  `since=0`);
-- `<destination>.sha256`: checksum sidecar.
+- `<destination>.backup.strata`: raw output of Badger's full backup stream
+  (`DB.Backup` with `since=0`);
+- `<destination>.backup.strata.sha256`: checksum sidecar.
 
 The sidecar file contains a single line in the form:
 
@@ -156,9 +157,9 @@ The sidecar file contains a single line in the form:
 <hex-sha256>  <artifact-name>
 ```
 
-`<artifact-name>` is the base name of `<destination>` (the same convention used
-by common checksum tools). The checksum is computed from the exact bytes written
-to `<destination>`.
+`<artifact-name>` is the base name of `<destination>.backup.strata` (the same
+convention used by common checksum tools). The checksum is computed from the
+exact bytes written to `<destination>.backup.strata`.
 
 Publication is staged through temporary files in the destination directory and
 renamed atomically. On cancellation or any write/publish failure, temporary
