@@ -14,6 +14,7 @@ content-level verification in the manifest and CAS stores.
 | Delete | Shared | Until the manifest deletion completes |
 | List | Shared | For the facade call |
 | Scrub | Shared | For the complete inspection |
+| Backup | Shared | For the complete backup stream |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
 | Close | Exclusive | Until Badger closes |
 
