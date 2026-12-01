@@ -60,12 +60,18 @@ func (a *application) runBackup(ctx context.Context, destination string) (string
 	if err != nil {
 		return "", err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	checksumTmpPath, err := writeChecksumTemp(directory, sumHex, filepath.Base(destination))
 	if err != nil {
 		return "", err
 	}
 	defer os.Remove(checksumTmpPath)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	if err := publishBackupFiles(backupTmpPath, destination, checksumTmpPath, checksumPath); err != nil {
 		return "", err
@@ -98,23 +104,30 @@ func writeChecksumTemp(directory, sumHex, artifactName string) (string, error) {
 		return "", fmt.Errorf("create checksum temporary file in %q: %w", directory, err)
 	}
 	checksumTmpPath := checksumTmp.Name()
+	published := false
+	defer func() {
+		if !published {
+			_ = closeTempFile(checksumTmp, "checksum")
+			_ = os.Remove(checksumTmpPath)
+		}
+	}()
 
 	if _, err := fmt.Fprintf(checksumTmp, "%s  %s\n", sumHex, artifactName); err != nil {
-		_ = closeTempFile(checksumTmp, "checksum")
 		return "", fmt.Errorf("write checksum temporary file %q: %w", checksumTmpPath, err)
 	}
 	if err := syncAndCloseTempFile(checksumTmp, "checksum"); err != nil {
 		return "", err
 	}
 
+	published = true
 	return checksumTmpPath, nil
 }
 
 func publishBackupFiles(backupTmpPath, destination, checksumTmpPath, checksumPath string) error {
-	if err := os.Rename(backupTmpPath, destination); err != nil {
+	if err := os.Link(backupTmpPath, destination); err != nil {
 		return fmt.Errorf("publish backup %q: %w", destination, err)
 	}
-	if err := os.Rename(checksumTmpPath, checksumPath); err != nil {
+	if err := os.Link(checksumTmpPath, checksumPath); err != nil {
 		_ = os.Remove(destination)
 		return fmt.Errorf("publish checksum %q: %w", checksumPath, err)
 	}

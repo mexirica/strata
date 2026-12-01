@@ -98,6 +98,73 @@ func TestCLIBackup_CanceledContextDoesNotPublishArtifacts(t *testing.T) {
 	}
 }
 
+func TestPublishBackupFiles_DoesNotReplaceExistingFiles(t *testing.T) {
+	t.Run("existing backup", func(t *testing.T) {
+		tempDir := t.TempDir()
+		backupTemp := filepath.Join(tempDir, "backup.tmp")
+		checksumTemp := filepath.Join(tempDir, "checksum.tmp")
+		destination := filepath.Join(tempDir, "existing.backup.strata")
+		checksumPath := destination + ".sha256"
+
+		if err := os.WriteFile(backupTemp, []byte("new backup"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(checksumTemp, []byte("new checksum"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(destination, []byte("existing backup"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := publishBackupFiles(backupTemp, destination, checksumTemp, checksumPath); err == nil {
+			t.Fatal("publish replaced an existing backup")
+		}
+
+		got, err := os.ReadFile(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "existing backup" {
+			t.Fatalf("existing backup changed: %q", got)
+		}
+		if _, err := os.Stat(checksumPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("checksum unexpectedly published: %v", err)
+		}
+	})
+
+	t.Run("existing checksum", func(t *testing.T) {
+		tempDir := t.TempDir()
+		backupTemp := filepath.Join(tempDir, "backup.tmp")
+		checksumTemp := filepath.Join(tempDir, "checksum.tmp")
+		destination := filepath.Join(tempDir, "existing.backup.strata")
+		checksumPath := destination + ".sha256"
+
+		if err := os.WriteFile(backupTemp, []byte("new backup"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(checksumTemp, []byte("new checksum"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(checksumPath, []byte("existing checksum"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := publishBackupFiles(backupTemp, destination, checksumTemp, checksumPath); err == nil {
+			t.Fatal("publish replaced an existing checksum")
+		}
+		if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("backup remained after checksum publication failed: %v", err)
+		}
+		got, err := os.ReadFile(checksumPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "existing checksum" {
+			t.Fatalf("existing checksum changed: %q", got)
+		}
+	})
+}
+
 type backupReport struct {
 	hasMetadata   bool
 	chunkCount    int
