@@ -330,8 +330,8 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.scrubber.Run(ctx)
 }
 

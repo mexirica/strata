@@ -73,7 +73,8 @@ func NewScrubber(casStore *cas.CAS, manifestStore *file.ManifestStore, pageSize 
 }
 
 // Run records integrity diagnostics and continues scanning. Operational errors
-// abort the scan while retaining prior issues; pagination is not a snapshot.
+// abort the scan while retaining prior issues. Repository callers hold an
+// exclusive lock for the complete run; lower-level calls rely on paged reads.
 func (s *Scrubber) Run(ctx context.Context) ([]ScrubIssue, error) {
 	if ctx == nil {
 		return nil, errors.New("context is nil")
