@@ -31,6 +31,25 @@ const (
 
 var ErrInvalidConfig = errors.New("invalid repository config")
 
+// RestoreIntegrityError reports integrity failures found by the post-restore scrub.
+type RestoreIntegrityError struct {
+	Issues []maintenance.ScrubIssue
+}
+
+func (e *RestoreIntegrityError) Error() string {
+	if e == nil || len(e.Issues) == 0 {
+		return "restored repository integrity check found issues"
+	}
+	return fmt.Sprintf("restored repository integrity check found %d issue(s): %s", len(e.Issues), e.Issues[0].String())
+}
+
+func (e *RestoreIntegrityError) Unwrap() error {
+	if e == nil || len(e.Issues) == 0 {
+		return nil
+	}
+	return e.Issues[0].Err
+}
+
 type Config struct {
 	DataDir       string
 	HashAlgorithm cid.Algorithm
@@ -165,7 +184,7 @@ func RestoreAndValidate(ctx context.Context, config Config, backup io.Reader) er
 		return fmt.Errorf("close restored repository: %w", repoCloseErr)
 	}
 	if len(issues) > 0 {
-		return fmt.Errorf("restored repository integrity check found %d issue(s)", len(issues))
+		return &RestoreIntegrityError{Issues: issues}
 	}
 	return nil
 }

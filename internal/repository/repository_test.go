@@ -15,6 +15,7 @@ import (
 
 	"github.com/mexirica/strata/internal/content/chunker"
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
 	"github.com/mexirica/strata/internal/storage"
@@ -126,6 +127,102 @@ func TestRestoreAndValidate_RejectsInvalidBackup(t *testing.T) {
 	err = repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(truncated))
 	if err == nil || !strings.Contains(err.Error(), "load repository backup") {
 		t.Fatalf("RestoreAndValidate error = %v, want backup load failure", err)
+	}
+}
+
+func TestRestoreAndValidate_PreservesIntegrityIssueDetails(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+
+	content := bytes.Repeat([]byte("missing"), 32)
+	manifestCID, err := source.Store(ctx, "missing.bin", bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	reader, _, err := source.Retrieve(ctx, manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve source chunk: %v", err)
+	}
+	if _, err := io.ReadAll(reader); err != nil {
+		t.Fatalf("read source chunk: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close source reader: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+
+	db, err := storage.NewBadger(sourceDir)
+	if err != nil {
+		t.Fatalf("open source storage: %v", err)
+	}
+	var deletedChunks int
+	var after []byte
+	for {
+		keys, next, err := db.ListKeysPage(ctx, []byte("chunk:"), after, 100)
+		if err != nil {
+			t.Fatalf("list source chunks: %v", err)
+		}
+		for _, key := range keys {
+			deleteErr := db.Delete(ctx, key)
+			if deleteErr != nil {
+				t.Fatalf("delete source chunk: %v", deleteErr)
+			}
+			deletedChunks++
+		}
+		if next == nil {
+			break
+		}
+		after = next
+	}
+	if deletedChunks == 0 {
+		t.Fatal("source repository has no chunks to delete")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source storage: %v", err)
+	}
+
+	source, err = repository.Open(ctx, validConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Open corrupted source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup corrupted source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close corrupted source: %v", err)
+	}
+
+	destinationConfig := validConfig(filepath.Join(t.TempDir(), "destination"))
+	err = repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(backup.Bytes()))
+	var integrityErr *repository.RestoreIntegrityError
+	if !errors.As(err, &integrityErr) {
+		t.Fatalf("RestoreAndValidate error = %v, want *RestoreIntegrityError", err)
+	}
+	if len(integrityErr.Issues) == 0 {
+		t.Fatal("RestoreIntegrityError has no issues")
+	}
+	first := integrityErr.Issues[0]
+	if first.Kind != maintenance.IssueMissingChunk {
+		t.Fatalf("first issue kind = %v, want missing_chunk", first.Kind)
+	}
+	if first.ManifestCID == nil || first.ChunkCID == nil {
+		t.Fatalf("first issue CIDs = manifest %v chunk %v, want both set", first.ManifestCID, first.ChunkCID)
+	}
+	if !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("RestoreAndValidate error = %v, want storage.ErrNotFound", err)
+	}
+	for _, detail := range []string{"kind=missing_chunk", "manifest=", "chunk=", "error="} {
+		if !strings.Contains(err.Error(), detail) {
+			t.Errorf("RestoreAndValidate error %q does not contain %q", err, detail)
+		}
 	}
 }
 
