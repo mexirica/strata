@@ -56,32 +56,42 @@ func TestTemporaryObjectSetHighCardinalityHeapBound(t *testing.T) {
 	t.Setenv("TMPDIR", tempRoot)
 	ctx := context.Background()
 
-	runtime.GC()
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
-
-	const cardinality = 100000
-	err := storage.WithTemporaryObjectSet(func(set storage.ReachabilitySet) error {
-		key := make([]byte, 34)
-		for index := 0; index < cardinality; index++ {
-			binary.BigEndian.PutUint64(key[26:], uint64(index))
-			if err := set.Add(ctx, key); err != nil {
-				return err
+	measureHeap := func(cardinality int) (uint64, error) {
+		runtime.GC()
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+		var during uint64
+		err := storage.WithTemporaryObjectSet(func(set storage.ReachabilitySet) error {
+			key := make([]byte, 34)
+			for index := 0; index < cardinality; index++ {
+				binary.BigEndian.PutUint64(key[26:], uint64(index))
+				if err := set.Add(ctx, key); err != nil {
+					return err
+				}
 			}
-		}
-		key[26] = 0
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("use high-cardinality temporary object set: %v", err)
+			runtime.GC()
+			var snapshot runtime.MemStats
+			runtime.ReadMemStats(&snapshot)
+			if snapshot.HeapAlloc > before.HeapAlloc {
+				during = snapshot.HeapAlloc - before.HeapAlloc
+			}
+			runtime.KeepAlive(set)
+			return nil
+		})
+		return during, err
 	}
 
-	runtime.GC()
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
-	const heapLimit = 64 << 20
-	if after.HeapAlloc > before.HeapAlloc+heapLimit {
-		t.Fatalf("heap grew by %d bytes, limit %d bytes", after.HeapAlloc-before.HeapAlloc, heapLimit)
+	small, err := measureHeap(1000)
+	if err != nil {
+		t.Fatalf("measure small set heap: %v", err)
+	}
+	large, err := measureHeap(100000)
+	if err != nil {
+		t.Fatalf("measure large set heap: %v", err)
+	}
+	const extraLimit = 64 << 20
+	if large > small+extraLimit {
+		t.Fatalf("heap growth between 1k and 100k keys is %d bytes, limit %d bytes (small=%d, large=%d)", large-small, extraLimit, small, large)
 	}
 }
 
