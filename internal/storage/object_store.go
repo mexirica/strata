@@ -23,6 +23,7 @@ type ObjectStorage interface {
 	ListPage(ctx context.Context, prefix, after []byte, limit int) ([]Object, []byte, error)
 	ListKeysPage(ctx context.Context, prefix, after []byte, limit int) ([][]byte, []byte, error)
 	Backup(ctx context.Context, w io.Writer) error
+	Restore(ctx context.Context, r io.Reader) error
 	Close() error
 }
 

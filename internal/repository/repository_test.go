@@ -15,6 +15,7 @@ import (
 
 	"github.com/mexirica/strata/internal/content/chunker"
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
 	"github.com/mexirica/strata/internal/storage"
@@ -51,6 +52,177 @@ func TestOpen_RejectsIncompatibleConfigBeforeOpeningStorage(t *testing.T) {
 	}
 	if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("invalid config touched data directory: %v", err)
+	}
+}
+
+func TestRestoreAndValidate_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+
+	content := bytes.Repeat([]byte("restore"), 32)
+	manifestCID, err := source.Store(ctx, "input.bin", bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+
+	destinationDir := filepath.Join(t.TempDir(), "destination")
+	destinationConfig := validConfig(destinationDir)
+	if err := repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(backup.Bytes())); err != nil {
+		t.Fatalf("RestoreAndValidate: %v", err)
+	}
+
+	destination, err := repository.Open(ctx, destinationConfig)
+	if err != nil {
+		t.Fatalf("Open destination: %v", err)
+	}
+	t.Cleanup(func() { _ = destination.Close() })
+	reader, _, err := destination.Retrieve(ctx, manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve destination: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	retrieved, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("Read restored content: %v", err)
+	}
+	if !bytes.Equal(retrieved, content) {
+		t.Fatalf("restored content mismatch: got %d bytes want %d", len(retrieved), len(content))
+	}
+}
+
+func TestRestoreAndValidate_RejectsInvalidBackup(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	if _, err := source.Store(ctx, "input.bin", bytes.NewReader(bytes.Repeat([]byte("restore"), 32))); err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+	data := backup.Bytes()
+	truncated := append([]byte(nil), data[:len(data)-1]...)
+
+	destinationConfig := validConfig(filepath.Join(t.TempDir(), "destination"))
+	err = repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(truncated))
+	if err == nil || !strings.Contains(err.Error(), "load repository backup") {
+		t.Fatalf("RestoreAndValidate error = %v, want backup load failure", err)
+	}
+}
+
+func TestRestoreAndValidate_PreservesIntegrityIssueDetails(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+
+	content := bytes.Repeat([]byte("missing"), 32)
+	manifestCID, err := source.Store(ctx, "missing.bin", bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	reader, _, err := source.Retrieve(ctx, manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve source chunk: %v", err)
+	}
+	if _, err := io.ReadAll(reader); err != nil {
+		t.Fatalf("read source chunk: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close source reader: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+
+	db, err := storage.NewBadger(sourceDir)
+	if err != nil {
+		t.Fatalf("open source storage: %v", err)
+	}
+	var deletedChunks int
+	var after []byte
+	for {
+		keys, next, err := db.ListKeysPage(ctx, []byte("chunk:"), after, 100)
+		if err != nil {
+			t.Fatalf("list source chunks: %v", err)
+		}
+		for _, key := range keys {
+			deleteErr := db.Delete(ctx, key)
+			if deleteErr != nil {
+				t.Fatalf("delete source chunk: %v", deleteErr)
+			}
+			deletedChunks++
+		}
+		if next == nil {
+			break
+		}
+		after = next
+	}
+	if deletedChunks == 0 {
+		t.Fatal("source repository has no chunks to delete")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close source storage: %v", err)
+	}
+
+	source, err = repository.Open(ctx, validConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Open corrupted source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup corrupted source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close corrupted source: %v", err)
+	}
+
+	destinationConfig := validConfig(filepath.Join(t.TempDir(), "destination"))
+	err = repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(backup.Bytes()))
+	var integrityErr *repository.RestoreIntegrityError
+	if !errors.As(err, &integrityErr) {
+		t.Fatalf("RestoreAndValidate error = %v, want *RestoreIntegrityError", err)
+	}
+	if len(integrityErr.Issues) == 0 {
+		t.Fatal("RestoreIntegrityError has no issues")
+	}
+	first := integrityErr.Issues[0]
+	if first.Kind != maintenance.IssueMissingChunk {
+		t.Fatalf("first issue kind = %v, want missing_chunk", first.Kind)
+	}
+	if first.ManifestCID == nil || first.ChunkCID == nil {
+		t.Fatalf("first issue CIDs = manifest %v chunk %v, want both set", first.ManifestCID, first.ChunkCID)
+	}
+	if !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("RestoreAndValidate error = %v, want storage.ErrNotFound", err)
+	}
+	for _, detail := range []string{"kind=missing_chunk", "manifest=", "chunk=", "error="} {
+		if !strings.Contains(err.Error(), detail) {
+			t.Errorf("RestoreAndValidate error %q does not contain %q", err, detail)
+		}
 	}
 }
 

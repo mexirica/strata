@@ -22,6 +22,7 @@ const (
 	OpListPage       Operation = "ListPage"
 	OpListKeysPage   Operation = "ListKeysPage"
 	OpBackup         Operation = "Backup"
+	OpRestore        Operation = "Restore"
 	OpClose          Operation = "Close"
 )
 
@@ -299,6 +300,19 @@ func (s *FailureStore) Backup(
 
 	err = s.inner.Backup(ctx, writer)
 	return s.after(OpBackup, call, err)
+}
+
+func (s *FailureStore) Restore(
+	ctx context.Context,
+	reader io.Reader,
+) error {
+	call, err := s.before(OpRestore)
+	if err != nil {
+		return err
+	}
+
+	err = s.inner.Restore(ctx, reader)
+	return s.after(OpRestore, call, err)
 }
 
 func (s *FailureStore) Close() error {
