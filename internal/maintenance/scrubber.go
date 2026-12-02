@@ -21,11 +21,42 @@ const (
 	IssueChunkSizeMismatch
 )
 
+func (k IssueKind) String() string {
+	switch k {
+	case IssueCorruptedManifest:
+		return "corrupted_manifest"
+	case IssueMissingChunk:
+		return "missing_chunk"
+	case IssueCorruptedChunk:
+		return "corrupted_chunk"
+	case IssueManifestSizeMismatch:
+		return "manifest_size_mismatch"
+	case IssueChunkSizeMismatch:
+		return "chunk_size_mismatch"
+	default:
+		return "unknown"
+	}
+}
+
 type ScrubIssue struct {
 	Kind        IssueKind
 	ManifestCID *cid.CID
 	ChunkCID    *cid.CID
 	Err         error
+}
+
+func (i ScrubIssue) String() string {
+	result := "kind=" + i.Kind.String()
+	if i.ManifestCID != nil {
+		result += " manifest=" + i.ManifestCID.String()
+	}
+	if i.ChunkCID != nil {
+		result += " chunk=" + i.ChunkCID.String()
+	}
+	if i.Err != nil {
+		result += " error=" + i.Err.Error()
+	}
+	return result
 }
 
 type Scrubber struct {

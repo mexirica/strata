@@ -172,6 +172,28 @@ snapshot point, including `repository:metadata`, chunk entries, and manifest
 entries. This section documents only the produced backup artifact, not a stable
 restore contract beyond Badger's own backup stream compatibility.
 
+## Restore Contract
+
+`strata restore <backup> <data-dir>` consumes the artifact produced by
+`strata backup` and validates the adjacent `.sha256` sidecar before loading data.
+The sidecar checksum is compared with streaming SHA-256 bytes from the backup
+artifact. A missing, malformed, mismatched, truncated, or modified backup is
+rejected.
+
+Loading occurs only in a temporary directory on the destination filesystem.
+After Badger loads the stream, Strata opens the temporary repository with
+`repository.Open` and runs `Scrub`. Repository metadata, repository format,
+manifest format, chunking metadata, manifests, and referenced chunks must be
+compatible and structurally valid. Any integrity issue or operational open/scrub
+failure prevents publication.
+
+The destination is published only after all validation succeeds. A nonexistent
+or empty destination is replaced with the validated temporary repository. A
+non-empty destination requires interactive confirmation or explicit `--force`.
+The existing destination is preserved by a sibling rollback path until the
+validated directory is published; cancellation or validation failure leaves the
+existing destination unchanged and removes temporary state.
+
 ## Write Semantics
 
 [`storage.Badger`](../../internal/storage/badger.go) enables synchronous

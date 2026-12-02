@@ -47,7 +47,7 @@ func (a *application) scrubCommand() *cobra.Command {
 					return fmt.Errorf("scrub repository: %w", err)
 				}
 				for _, issue := range issues {
-					fmt.Fprintln(cmd.OutOrStdout(), formatScrubIssue(issue))
+					fmt.Fprintln(cmd.OutOrStdout(), issue.String())
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "issues=%d\n", len(issues))
 				if len(issues) > 0 {
@@ -57,18 +57,4 @@ func (a *application) scrubCommand() *cobra.Command {
 			})
 		},
 	}
-}
-
-func formatScrubIssue(issue maintenance.ScrubIssue) string {
-	result := fmt.Sprintf("kind=%d", issue.Kind)
-	if issue.ManifestCID != nil {
-		result += " manifest=" + issue.ManifestCID.String()
-	}
-	if issue.ChunkCID != nil {
-		result += " chunk=" + issue.ChunkCID.String()
-	}
-	if issue.Err != nil {
-		result += " error=" + issue.Err.Error()
-	}
-	return result
 }

@@ -34,6 +34,7 @@ func newRootCommand(app *application) *cobra.Command {
 		app.listCommand(),
 		app.removeCommand(),
 		app.backupCommand(),
+		app.restoreCommand(),
 		app.gcCommand(),
 		app.scrubCommand(),
 	)

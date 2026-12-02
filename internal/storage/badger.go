@@ -224,6 +224,17 @@ func (b *Badger) Backup(ctx context.Context, w io.Writer) error {
 	return nil
 }
 
+func (b *Badger) Restore(ctx context.Context, r io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cr := &contextReader{ctx: ctx, r: r}
+	if err := b.db.Load(cr, 16); err != nil {
+		return b.translateError(err)
+	}
+	return ctx.Err()
+}
+
 func (b *Badger) Close() error {
 	return b.translateError(b.db.Close())
 }
@@ -260,6 +271,25 @@ func (cw *contextWriter) Write(p []byte) (int, error) {
 		return n, err
 	}
 	if err := cw.ctx.Err(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr *contextReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := cr.r.Read(p)
+	if err != nil {
+		return n, err
+	}
+	if err := cr.ctx.Err(); err != nil {
 		return n, err
 	}
 	return n, nil
