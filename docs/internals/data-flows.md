@@ -111,7 +111,7 @@ Chunk reclamation belongs exclusively to garbage collection.
 ```mermaid
 flowchart TD
     Start[Acquire exclusive repository lock] --> Mark[Page through verified manifests]
-    Mark --> Live[Build in-memory set of referenced chunk CIDs]
+    Mark --> Live[Build temporary disk-backed set of referenced chunk CIDs]
     Live --> Sweep[Page through chunk keys]
     Sweep --> Check{CID in live set?}
     Check -->|yes| Keep[Keep chunk]
@@ -123,9 +123,10 @@ flowchart TD
 ```
 
 The exclusive lock prevents stores and deletes from changing reachability
-during collection. In dry-run mode, `ChunksDeleted` in the result means chunks
-that would be deleted. Memory use scales with the number of unique reachable
-chunk CIDs.
+during collection. Reachable CIDs are held in temporary disk-backed state, so
+GC heap usage is bounded independently of the number of unique reachable chunks.
+The temporary state is removed on success, failure, and cancellation. In
+dry-run mode, `ChunksDeleted` in the result means chunks that would be deleted.
 
 Mark and sweep are separate phases. Any marking failure prevents sweeping;
 `ManifestsScanned` retains completed pages, while `ChunksReferenced` is assigned

@@ -113,7 +113,8 @@ lifecycle to Cobra command execution.
 - Repository format and chunking configuration are stored in immutable
     repository metadata; invocation preferences and write limits are not.
 - There is no schema migration or repository-format negotiation layer.
-- Reachability for garbage collection is held in memory.
+- Reachability for garbage collection is held in a temporary disk-backed set
+  for the duration of collection and removed before GC returns.
 - Maintenance scans use paginated reads. Scrub and garbage collection hold
   the repository-wide exclusive lock so facade operations cannot change the
   inspected manifest set.
