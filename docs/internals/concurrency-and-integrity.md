@@ -37,6 +37,8 @@ The atomic unit is one storage operation, not one file:
 - each scan page has its own Badger read snapshot;
 - garbage collection's repository lock stabilizes facade reachability, but its pages
   do not form one database transaction;
+- garbage collection stores reachable CIDs in temporary disk-backed state and
+  removes that state after success, failure, or cancellation;
 - scrub uses an exclusive repository lock, so facade stores and deletes cannot
   change the manifest set while the complete scan is in progress; storage pages
   still use separate Badger read snapshots.

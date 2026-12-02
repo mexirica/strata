@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -47,6 +48,48 @@ func newMaintenanceStores(t testing.TB, db storage.ObjectStorage) (*cas.CAS, *fi
 		t.Fatalf("create manifest store: %v", err)
 	}
 	return casStore, manifests
+}
+
+func TestGarbageCollector_HighCardinalityAndTemporaryCleanup(t *testing.T) {
+	tempRoot := t.TempDir()
+	t.Setenv("TMPDIR", tempRoot)
+	casStore, manifests, _ := setupMaintenance(t)
+	ctx := context.Background()
+
+	const reachableCount = 1500
+	for index := 0; index < reachableCount; index++ {
+		chunkCID, err := casStore.Put(ctx, []byte(fmt.Sprintf("chunk-%04d", index)))
+		if err != nil {
+			t.Fatalf("put chunk %d: %v", index, err)
+		}
+		if _, err := manifests.Put(ctx, file.FileManifest{
+			Version: file.CurrentVersion,
+			Name:    fmt.Sprintf("file-%04d", index),
+			Size:    12,
+			Chunks:  []file.ChunkReference{{CID: chunkCID, Size: 12}},
+		}); err != nil {
+			t.Fatalf("put manifest %d: %v", index, err)
+		}
+	}
+
+	gc, err := maintenance.NewGarbageCollector(casStore, manifests, 10)
+	if err != nil {
+		t.Fatalf("create GC: %v", err)
+	}
+	report, err := gc.Run(ctx, true)
+	if err != nil {
+		t.Fatalf("dry-run GC: %v", err)
+	}
+	if report.ManifestsScanned != reachableCount || report.ChunksReferenced != reachableCount || report.ChunksScanned != reachableCount || report.ChunksDeleted != 0 {
+		t.Fatalf("unexpected high-cardinality report: %+v", report)
+	}
+	entries, err := os.ReadDir(tempRoot)
+	if err != nil {
+		t.Fatalf("read temporary root: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("GC left %d temporary entries behind", len(entries))
+	}
 }
 
 func TestGarbageCollector_PreservesSharedChunksAndRemovesOrphans(t *testing.T) {
@@ -232,6 +275,8 @@ func TestGarbageCollector_RemovesChunkPersistedBeforeRestart(t *testing.T) {
 }
 
 func TestMaintenance_Cancellation(t *testing.T) {
+	tempRoot := t.TempDir()
+	t.Setenv("TMPDIR", tempRoot)
 	casStore, manifests, _ := setupMaintenance(t)
 	gc, err := maintenance.NewGarbageCollector(casStore, manifests, 2)
 	if err != nil {
@@ -262,6 +307,13 @@ func TestMaintenance_Cancellation(t *testing.T) {
 				t.Fatalf("Run returned %v, want context.Canceled", err)
 			}
 		})
+	}
+	entries, err := os.ReadDir(tempRoot)
+	if err != nil {
+		t.Fatalf("read temporary root: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("canceled GC left %d temporary entries behind", len(entries))
 	}
 }
 

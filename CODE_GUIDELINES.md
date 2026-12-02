@@ -131,8 +131,8 @@ Storage integrity and compatibility take precedence over stylistic preferences.
   the declared total size and require an exact final match.
 - A retrieval may emit verified chunks before a later read fails. Callers must
   handle read errors as well as errors returned when opening the stream.
-- Distinguish bounded file streaming from maintenance memory use: current GC
-  retains an in-memory set of reachable chunk CIDs.
+- Distinguish bounded file streaming from maintenance disk-backed reachability:
+  GC stores reachable chunk CIDs in temporary on-disk state.
 - Optimize only with evidence. Use benchmarks for the relevant workload and
   preserve correctness, ownership, and persisted bytes when optimizing.
 

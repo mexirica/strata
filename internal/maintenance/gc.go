@@ -9,6 +9,7 @@ import (
 	"github.com/mexirica/strata/internal/content/cas"
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/file"
+	"github.com/mexirica/strata/internal/storage"
 )
 
 var ErrInvalidConfig = errors.New("invalid maintenance config")
@@ -34,35 +35,41 @@ func NewGarbageCollector(casStore *cas.CAS, manifestStore *file.ManifestStore, p
 }
 
 // Run completes verified marking before deleting anything. Reachability is held
-// in memory; callers must exclude concurrent mutations. On failure, the report
-// retains completed work. In dry-run, ChunksDeleted counts deletion candidates.
-func (g *GarbageCollector) Run(ctx context.Context, dryRun bool) (GCReport, error) {
-	var report GCReport
+// in a temporary disk-backed set; callers must exclude concurrent mutations.
+// On failure, the report retains completed work. In dry-run, ChunksDeleted
+// counts deletion candidates.
+func (g *GarbageCollector) Run(ctx context.Context, dryRun bool) (report GCReport, err error) {
 	if ctx == nil {
 		return report, errors.New("context is nil")
 	}
 
-	referenced, err := g.mark(ctx, &report)
-	if err != nil {
-		return report, err
-	}
-	report.ChunksReferenced = len(referenced)
-	err = g.sweep(ctx, referenced, dryRun, &report)
+	err = storage.WithTemporaryObjectSet(func(referenced storage.ReachabilitySet) error {
+		if err := g.mark(ctx, referenced, &report); err != nil {
+			return err
+		}
+		count, err := referenced.Count(ctx)
+		if err != nil {
+			return err
+		}
+		report.ChunksReferenced = count
+		return g.sweep(ctx, referenced, dryRun, &report)
+	})
 	return report, err
 }
 
-func (g *GarbageCollector) mark(ctx context.Context, report *GCReport) (map[cid.CID]struct{}, error) {
-	referenced := make(map[cid.CID]struct{})
+func (g *GarbageCollector) mark(ctx context.Context, referenced storage.ReachabilitySet, report *GCReport) error {
 	var manifestCursor *cid.CID
 	for {
 		manifests, next, err := g.manifestStore.ListManifests(ctx, manifestCursor, g.pageSize)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, stored := range manifests {
 			report.ManifestsScanned++
 			for _, chunkReference := range stored.Manifest.Chunks {
-				referenced[chunkReference.CID] = struct{}{}
+				if err := referenced.Add(ctx, chunkReference.CID.Bytes()); err != nil {
+					return err
+				}
 			}
 		}
 		if next == nil {
@@ -70,10 +77,10 @@ func (g *GarbageCollector) mark(ctx context.Context, report *GCReport) (map[cid.
 		}
 		manifestCursor = next
 	}
-	return referenced, nil
+	return nil
 }
 
-func (g *GarbageCollector) sweep(ctx context.Context, referenced map[cid.CID]struct{}, dryRun bool, report *GCReport) error {
+func (g *GarbageCollector) sweep(ctx context.Context, referenced storage.ReachabilitySet, dryRun bool, report *GCReport) error {
 	var chunkCursor *cid.CID
 	for {
 		chunks, next, err := g.cas.ListChunks(ctx, chunkCursor, g.pageSize)
@@ -82,7 +89,11 @@ func (g *GarbageCollector) sweep(ctx context.Context, referenced map[cid.CID]str
 		}
 		for _, chunkCID := range chunks {
 			report.ChunksScanned++
-			if _, ok := referenced[chunkCID]; ok {
+			reachable, err := referenced.Contains(ctx, chunkCID.Bytes())
+			if err != nil {
+				return err
+			}
+			if reachable {
 				continue
 			}
 			if !dryRun {
