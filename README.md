@@ -160,11 +160,43 @@ strata gc
 | `strata get <cid> <destination>` | Restore a file to the destination path |
 | `strata list` | List manifest CIDs, human-readable sizes, and file names |
 | `strata remove <cid>` | Remove a file manifest |
+| `strata backup <destination>` | Create a consistent, checksummed repository backup |
+| `strata restore <backup> <data-dir>` | Validate and restore a backup into a data directory |
 | `strata gc` | Remove chunks that are not referenced by any manifest |
 | `strata gc --dry-run` | Report unreferenced chunks without deleting them |
 | `strata scrub` | Verify the integrity of every manifest and chunk |
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
+
+### Backup and restore
+
+Create a repository backup and its SHA-256 sidecar:
+
+```bash
+strata backup ./daily
+# Writes daily.backup.strata and daily.backup.strata.sha256
+```
+
+Restore into a new or empty data directory:
+
+```bash
+strata restore ./daily.backup.strata ./recovered/data
+```
+
+Restore validates the sidecar checksum, loads the Badger backup into a temporary
+directory, opens and scrubs the restored repository, and publishes the directory
+only after validation succeeds. Truncated, modified, incompatible, or corrupt
+backups do not publish a partial repository.
+
+Restore refuses a non-empty destination by default. Confirm replacement at the
+interactive prompt, or use `--force` when the destination replacement is intentional:
+
+```bash
+strata restore --force ./daily.backup.strata ./recovered/data
+```
+
+For a restored repository to become the default repository, point `data_dir` in
+the configuration used by Strata to the restored directory.
 
 ### Recovering from a full disk
 
