@@ -118,6 +118,58 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 	return &Repository{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
 }
 
+// RestoreAndValidate loads a backup stream into config.DataDir, then reopens and
+// scrubs the restored repository before reporting success.
+func RestoreAndValidate(ctx context.Context, config Config, backup io.Reader) error {
+	if backup == nil {
+		return errors.New("backup reader is nil")
+	}
+	if err := validateConfig(config); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	db, err := storage.NewBadger(config.DataDir)
+	if err != nil {
+		return fmt.Errorf("open restore storage: %w", err)
+	}
+	restoreErr := db.Restore(ctx, backup)
+	closeErr := db.Close()
+	if restoreErr != nil {
+		restoreErr = fmt.Errorf("load repository backup: %w", restoreErr)
+		if closeErr != nil {
+			return errors.Join(restoreErr, fmt.Errorf("close restore storage: %w", closeErr))
+		}
+		return restoreErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close restore storage: %w", closeErr)
+	}
+
+	repo, err := Open(ctx, config)
+	if err != nil {
+		return fmt.Errorf("open restored repository: %w", err)
+	}
+	issues, scrubErr := repo.Scrub(ctx)
+	repoCloseErr := repo.Close()
+	if scrubErr != nil {
+		scrubErr = fmt.Errorf("scrub restored repository: %w", scrubErr)
+		if repoCloseErr != nil {
+			return errors.Join(scrubErr, fmt.Errorf("close restored repository: %w", repoCloseErr))
+		}
+		return scrubErr
+	}
+	if repoCloseErr != nil {
+		return fmt.Errorf("close restored repository: %w", repoCloseErr)
+	}
+	if len(issues) > 0 {
+		return fmt.Errorf("restored repository integrity check found %d issue(s)", len(issues))
+	}
+	return nil
+}
+
 func buildServices(
 	db *storage.Badger,
 	contentHasher hasher.Hasher,

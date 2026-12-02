@@ -59,6 +59,7 @@ func TestBadger_RestoreRoundTripIncludesStoredKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open source storage: %v", err)
 	}
+	t.Cleanup(func() { _ = source.Close() })
 
 	entries := map[string][]byte{
 		"repository:metadata": []byte(`{"format_version":1}`),
@@ -82,6 +83,7 @@ func TestBadger_RestoreRoundTripIncludesStoredKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open destination storage: %v", err)
 	}
+	t.Cleanup(func() { _ = destination.Close() })
 	if err := destination.Restore(ctx, bytes.NewReader(backup.Bytes())); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -93,9 +95,6 @@ func TestBadger_RestoreRoundTripIncludesStoredKeys(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("value mismatch for %q: got %q want %q", key, got, want)
 		}
-	}
-	if err := destination.Close(); err != nil {
-		t.Fatalf("close destination: %v", err)
 	}
 }
 

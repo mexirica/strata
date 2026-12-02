@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/mexirica/strata/internal/repository"
-	"github.com/mexirica/strata/internal/storage"
 	"github.com/spf13/cobra"
 )
 
@@ -51,12 +50,12 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 		return fmt.Errorf("backup %q is not a regular file", backupPath)
 	}
 
-	if err := checkRestoreDestination(dataDir); err != nil {
+	destination, err := inspectRestoreDestination(dataDir)
+	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dataDir)
-	switch {
-	case err == nil && len(entries) > 0 && !force:
+	replaceAuthorized := force
+	if destination.nonEmpty && !replaceAuthorized {
 		confirmed, confirmationErr := confirmRestore(input, output)
 		if confirmationErr != nil {
 			return confirmationErr
@@ -64,8 +63,7 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 		if !confirmed {
 			return errors.New("restore cancelled")
 		}
-	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return fmt.Errorf("inspect restore destination %q: %w", dataDir, err)
+		replaceAuthorized = true
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -77,7 +75,7 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 	}
 	defer backup.Close()
 
-	expected, err := readBackupChecksum(backupPath + ".sha256")
+	expected, err := readBackupChecksum(backupPath)
 	if err != nil {
 		return err
 	}
@@ -106,91 +104,69 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 	}
 	defer os.RemoveAll(tempDir)
 
-	db, err := storage.NewBadger(tempDir)
-	if err != nil {
-		return fmt.Errorf("open temporary restore storage %q: %w", tempDir, err)
-	}
-	if err := db.Restore(ctx, backup); err != nil {
-		closeErr := db.Close()
-		if closeErr != nil {
-			return errors.Join(fmt.Errorf("load backup into temporary repository: %w", err),
-				fmt.Errorf("close temporary restore storage: %w", closeErr))
-		}
-		return fmt.Errorf("load backup into temporary repository: %w", err)
-	}
-	if err := db.Close(); err != nil {
-		return fmt.Errorf("close temporary restore storage: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
 	repoConfig, err := a.restoreRepositoryConfig(dataDir)
 	if err != nil {
 		return err
 	}
 	repoConfig.DataDir = tempDir
-	repo, err := repository.Open(ctx, repoConfig)
-	if err != nil {
-		return fmt.Errorf("open restored repository: %w", err)
-	}
-	issues, scrubErr := repo.Scrub(ctx)
-	closeErr := a.closeRepository(repo)
-	if scrubErr != nil {
-		if closeErr != nil {
-			return errors.Join(fmt.Errorf("scrub restored repository: %w", scrubErr),
-				fmt.Errorf("close restored repository: %w", closeErr))
-		}
-		return fmt.Errorf("scrub restored repository: %w", scrubErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close restored repository: %w", closeErr)
-	}
-	if len(issues) > 0 {
-		return fmt.Errorf("restored repository integrity check found %d issue(s): %s",
-			len(issues), formatScrubIssue(issues[0]))
+	if err := repository.RestoreAndValidate(ctx, repoConfig, backup); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	if err := publishRestore(tempDir, dataDir); err != nil {
+	if err := publishRestore(tempDir, dataDir, replaceAuthorized); err != nil {
 		return err
 	}
 	return nil
 }
 
-func readBackupChecksum(path string) (string, error) {
-	data, err := os.ReadFile(path)
+func readBackupChecksum(backupPath string) (string, error) {
+	checksumPath := backupPath + ".sha256"
+	data, err := os.ReadFile(checksumPath)
 	if err != nil {
-		return "", fmt.Errorf("read backup checksum %q: %w", path, err)
+		return "", fmt.Errorf("read backup checksum %q: %w", checksumPath, err)
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 {
-		return "", fmt.Errorf("invalid backup checksum format in %q", path)
+	line := strings.TrimRight(string(data), "\r\n")
+	if strings.Contains(line, "\n") {
+		return "", fmt.Errorf("invalid backup checksum format in %q", checksumPath)
 	}
-	sum, err := hex.DecodeString(fields[0])
+	parts := strings.SplitN(line, "  ", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", fmt.Errorf("invalid backup checksum format in %q", checksumPath)
+	}
+	sum, err := hex.DecodeString(parts[0])
 	if err != nil || len(sum) != sha256.Size {
-		return "", fmt.Errorf("invalid SHA-256 checksum in %q", path)
+		return "", fmt.Errorf("invalid SHA-256 checksum in %q", checksumPath)
 	}
-	if fields[1] != filepath.Base(path[:len(path)-len(".sha256")]) {
-		return "", fmt.Errorf("backup checksum name mismatch in %q", path)
+	if parts[1] != filepath.Base(backupPath) {
+		return "", fmt.Errorf("backup checksum name mismatch in %q", checksumPath)
 	}
 	return hex.EncodeToString(sum), nil
 }
 
-func checkRestoreDestination(dataDir string) error {
+type restoreDestination struct {
+	exists   bool
+	nonEmpty bool
+}
+
+func inspectRestoreDestination(dataDir string) (restoreDestination, error) {
 	info, err := os.Lstat(dataDir)
 	if err == nil {
 		if !info.IsDir() {
-			return fmt.Errorf("restore destination %q is not a directory", dataDir)
+			return restoreDestination{}, fmt.Errorf("restore destination %q is not a directory", dataDir)
 		}
-		return nil
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			return restoreDestination{}, fmt.Errorf("inspect restore destination %q: %w", dataDir, err)
+		}
+		return restoreDestination{exists: true, nonEmpty: len(entries) > 0}, nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return restoreDestination{}, nil
 	}
-	return fmt.Errorf("inspect restore destination %q: %w", dataDir, err)
+	return restoreDestination{}, fmt.Errorf("inspect restore destination %q: %w", dataDir, err)
 }
 
 func confirmRestore(input io.Reader, output io.Writer) (bool, error) {
@@ -223,12 +199,32 @@ func (a *application) restoreRepositoryConfig(dataDir string) (repository.Config
 	return repoConfig, nil
 }
 
-func publishRestore(tempDir, dataDir string) error {
-	info, err := os.Lstat(dataDir)
-	if err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("restore destination %q is not a directory", dataDir)
+func publishRestore(tempDir, dataDir string, replaceAuthorized bool) error {
+	destination, err := inspectRestoreDestination(dataDir)
+	if err != nil {
+		return err
+	}
+	if !destination.exists {
+		if err := os.Rename(tempDir, dataDir); err != nil {
+			return fmt.Errorf("publish restored repository %q: %w", dataDir, err)
 		}
+		return nil
+	}
+
+	if !replaceAuthorized {
+		if destination.nonEmpty {
+			return fmt.Errorf("restore destination %q became non-empty during restore; rerun with --force or confirm replacement", dataDir)
+		}
+		if err := os.Remove(dataDir); err != nil {
+			return fmt.Errorf("prepare empty restore destination %q: %w", dataDir, err)
+		}
+		if err := os.Rename(tempDir, dataDir); err != nil {
+			return fmt.Errorf("publish restored repository %q: %w", dataDir, err)
+		}
+		return nil
+	}
+
+	{
 		oldTemp, err := os.CreateTemp(filepath.Dir(dataDir), ".strata-restore-old-*")
 		if err != nil {
 			return fmt.Errorf("reserve rollback path for restore destination %q: %w", dataDir, err)
@@ -256,11 +252,4 @@ func publishRestore(tempDir, dataDir string) error {
 		}
 		return nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect restore destination %q: %w", dataDir, err)
-	}
-	if err := os.Rename(tempDir, dataDir); err != nil {
-		return fmt.Errorf("publish restored repository %q: %w", dataDir, err)
-	}
-	return nil
 }

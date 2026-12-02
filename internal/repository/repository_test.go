@@ -54,6 +54,81 @@ func TestOpen_RejectsIncompatibleConfigBeforeOpeningStorage(t *testing.T) {
 	}
 }
 
+func TestRestoreAndValidate_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+
+	content := bytes.Repeat([]byte("restore"), 32)
+	manifestCID, err := source.Store(ctx, "input.bin", bytes.NewReader(content))
+	if err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+
+	destinationDir := filepath.Join(t.TempDir(), "destination")
+	destinationConfig := validConfig(destinationDir)
+	if err := repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(backup.Bytes())); err != nil {
+		t.Fatalf("RestoreAndValidate: %v", err)
+	}
+
+	destination, err := repository.Open(ctx, destinationConfig)
+	if err != nil {
+		t.Fatalf("Open destination: %v", err)
+	}
+	t.Cleanup(func() { _ = destination.Close() })
+	reader, _, err := destination.Retrieve(ctx, manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve destination: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	retrieved, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("Read restored content: %v", err)
+	}
+	if !bytes.Equal(retrieved, content) {
+		t.Fatalf("restored content mismatch: got %d bytes want %d", len(retrieved), len(content))
+	}
+}
+
+func TestRestoreAndValidate_RejectsInvalidBackup(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	source, err := repository.Init(ctx, validInitConfig(sourceDir))
+	if err != nil {
+		t.Fatalf("Init source: %v", err)
+	}
+	t.Cleanup(func() { _ = source.Close() })
+	if _, err := source.Store(ctx, "input.bin", bytes.NewReader(bytes.Repeat([]byte("restore"), 32))); err != nil {
+		t.Fatalf("Store source: %v", err)
+	}
+	var backup bytes.Buffer
+	if err := source.Backup(ctx, &backup); err != nil {
+		t.Fatalf("Backup source: %v", err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatalf("Close source: %v", err)
+	}
+	data := backup.Bytes()
+	truncated := append([]byte(nil), data[:len(data)-1]...)
+
+	destinationConfig := validConfig(filepath.Join(t.TempDir(), "destination"))
+	err = repository.RestoreAndValidate(ctx, destinationConfig, bytes.NewReader(truncated))
+	if err == nil || !strings.Contains(err.Error(), "load repository backup") {
+		t.Fatalf("RestoreAndValidate error = %v, want backup load failure", err)
+	}
+}
+
 func TestInit_RejectsLegacyRepositoryAndClosesStorage(t *testing.T) {
 	ctx := context.Background()
 	dataDir := filepath.Join(t.TempDir(), "data")

@@ -46,25 +46,38 @@ func TestCLIRestore_BackupReopenAndRetrieve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open restored repository: %v", err)
 	}
+	t.Cleanup(func() { _ = repo.Close() })
 	reader, _, err := repo.Retrieve(context.Background(), manifestCID)
 	if err != nil {
 		t.Fatalf("retrieve from restored repository: %v", err)
 	}
+	t.Cleanup(func() { _ = reader.Close() })
 	retrieved, readErr := io.ReadAll(reader)
-	closeErr := reader.Close()
-	repoCloseErr := repo.Close()
 	if readErr != nil {
 		t.Fatalf("read restored file: %v", readErr)
-	}
-	if closeErr != nil {
-		t.Fatalf("close retrieved reader: %v", closeErr)
-	}
-	if repoCloseErr != nil {
-		t.Fatalf("close restored repository: %v", repoCloseErr)
 	}
 	if !bytes.Equal(retrieved, content) {
 		t.Fatalf("restored content differs: got %d bytes, want %d", len(retrieved), len(content))
 	}
+}
+
+func TestCLIRestoreAcceptsSpacedBackupNames(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "strata.yaml")
+	executeCommand(t, "--config", configPath, "init")
+
+	inputPath := filepath.Join(tempDir, "input.bin")
+	if err := os.WriteFile(inputPath, bytes.Repeat([]byte("spaced"), 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executeCommand(t, "--config", configPath, "add", inputPath)
+
+	backupBase := filepath.Join(tempDir, "daily copy")
+	backupPath := getBackupDestination(backupBase)
+	executeCommand(t, "--config", configPath, "backup", backupBase)
+
+	restoredDir := filepath.Join(tempDir, "restored")
+	executeCommand(t, "--config", configPath, "restore", backupPath, restoredDir)
 }
 
 func TestCLIRestoreRejectsChecksumMismatch(t *testing.T) {
@@ -170,5 +183,28 @@ func TestCLIRestoreForceReplacesNonEmptyDestination(t *testing.T) {
 	executeCommand(t, "--config", configPath, "restore", "--force", backupPath, restoredDir)
 	if _, err := os.Stat(filepath.Join(restoredDir, "old.txt")); !os.IsNotExist(err) {
 		t.Fatalf("old destination file remains: %v", err)
+	}
+}
+
+func TestPublishRestoreRejectsUnauthorizedNonEmptyDestination(t *testing.T) {
+	parent := t.TempDir()
+	tempDir := filepath.Join(parent, "temp")
+	if err := os.Mkdir(tempDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(parent, "destination")
+	if err := os.Mkdir(destination, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "foreign.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := publishRestore(tempDir, destination, false)
+	if err == nil || !strings.Contains(err.Error(), "became non-empty") {
+		t.Fatalf("publishRestore error = %v, want unauthorized non-empty destination", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(destination, "foreign.txt")); statErr != nil {
+		t.Fatalf("destination changed unexpectedly: %v", statErr)
 	}
 }
