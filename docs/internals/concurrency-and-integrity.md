@@ -13,14 +13,15 @@ content-level verification in the manifest and CAS stores.
 | Retrieve | Shared | Until the returned reader is closed |
 | Delete | Shared | Until the manifest deletion completes |
 | List | Shared | For the facade call |
-| Scrub | Shared | For the complete inspection |
+| Scrub | Exclusive | For the complete inspection |
 | Backup | Exclusive | For the complete backup stream |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
 | Close | Exclusive | Until Badger closes |
 
-Store, retrieve, delete, list, and scrub can overlap. Garbage collection cannot
-overlap any facade operation, which prevents it from deleting chunks between a
-chunk write and manifest publication or while a retrieval is open.
+Store, retrieve, delete, and list can overlap. Scrub and garbage collection
+cannot overlap any facade operation. This stabilizes the manifest set and
+reachability for the complete scan and prevents stores or deletes from changing
+the inspected set.
 
 `Close` is idempotent through `sync.Once`, but it waits for active operations.
 A retrieval reader must be closed even after EOF. A reader that is never closed
@@ -36,8 +37,9 @@ The atomic unit is one storage operation, not one file:
 - each scan page has its own Badger read snapshot;
 - garbage collection's repository lock stabilizes facade reachability, but its pages
   do not form one database transaction;
-- scrub uses a shared lock and may observe concurrent stores or deletes across
-  pages.
+- scrub uses an exclusive repository lock, so facade stores and deletes cannot
+  change the manifest set while the complete scan is in progress; storage pages
+  still use separate Badger read snapshots.
 
 This favors bounded transactions and recoverable leaks over a large transaction
 covering arbitrary file sizes. Interrupted stores can leak chunks, but cannot

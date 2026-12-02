@@ -143,6 +143,10 @@ Scrub is a read-only diagnostic pass:
 5. report corrupted manifests, missing chunks, corrupted chunks, and size
    mismatches.
 
+The repository facade holds an exclusive repository lock for the complete pass.
+This prevents stores and deletes from changing the manifest set while scrub
+enumerates and inspects it. Each storage page remains a separate read snapshot.
+
 Scrub neither repairs nor quarantines data. It only follows manifest roots, so
 corrupt unreferenced chunks are outside its scope. Missing or corrupt chunks
 can also produce a reconstructed-size mismatch for the same manifest.
