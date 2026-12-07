@@ -13,7 +13,7 @@ func (a *application) gcCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "gc",
 		Short: "Remove unreferenced chunks",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report maintenance.GCReport
 			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
@@ -25,6 +25,15 @@ func (a *application) gcCommand() *cobra.Command {
 				return nil
 			}); err != nil {
 				return err
+			}
+			if a.jsonOutput {
+				return a.writeSuccess(cmd, "gc", map[string]any{
+					"manifests_scanned": report.ManifestsScanned,
+					"chunks_referenced": report.ChunksReferenced,
+					"chunks_scanned":    report.ChunksScanned,
+					"chunks_deleted":    report.ChunksDeleted,
+					"dry_run":           dryRun,
+				})
 			}
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "manifests=%d referenced=%d scanned=%d deleted=%d dry_run=%t\n",
 				report.ManifestsScanned, report.ChunksReferenced, report.ChunksScanned, report.ChunksDeleted, dryRun)
@@ -39,12 +48,18 @@ func (a *application) scrubCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "scrub",
 		Short: "Check repository integrity",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				issues, err := n.Scrub(cmd.Context())
 				if err != nil {
-					return fmt.Errorf("scrub repository: %w", err)
+					return NewIntegrityError(fmt.Errorf("scrub repository: %w", err), issues)
+				}
+				if a.jsonOutput {
+					if len(issues) > 0 {
+						return NewIntegrityError(nil, issues)
+					}
+					return a.writeSuccess(cmd, "scrub", map[string]any{"issues": []map[string]any{}})
 				}
 				for _, issue := range issues {
 					fmt.Fprintln(cmd.OutOrStdout(), issue.String())

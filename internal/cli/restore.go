@@ -21,11 +21,14 @@ func (a *application) restoreCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "restore <backup> <data-dir>",
 		Short: "Restore a validated backup into a data directory",
-		Args:  cobra.ExactArgs(2),
+		Args:  exactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			err := a.runRestore(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), args[0], args[1], force)
 			if err != nil {
 				return err
+			}
+			if a.jsonOutput {
+				return a.writeSuccess(cmd, "restore", map[string]any{"destination": filepath.Clean(args[1])})
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "restored=%s\n", filepath.Clean(args[1]))
 			return err
@@ -56,12 +59,19 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 	}
 	replaceAuthorized := force
 	if destination.nonEmpty && !replaceAuthorized {
+		if a.jsonOutput {
+			return &classifiedError{
+				err:      fmt.Errorf("%w: restore destination %q is non-empty; confirmation required", ErrConflict, dataDir),
+				category: CategoryConflict,
+				details:  map[string]any{"confirmation_required": true, "destination": dataDir},
+			}
+		}
 		confirmed, confirmationErr := confirmRestore(input, output)
 		if confirmationErr != nil {
 			return confirmationErr
 		}
 		if !confirmed {
-			return errors.New("restore cancelled")
+			return &classifiedError{err: errors.New("restore cancelled"), category: CategoryCancellation}
 		}
 		replaceAuthorized = true
 	}
@@ -85,7 +95,7 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 	}
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if actual != expected {
-		return fmt.Errorf("backup checksum mismatch: file=%s calculated=%s", expected, actual)
+		return fmt.Errorf("%w: backup checksum mismatch: file=%s calculated=%s", ErrCorruption, expected, actual)
 	}
 	if _, err := backup.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind backup %q: %w", backupPath, err)
@@ -134,14 +144,14 @@ func readBackupChecksum(backupPath string) (string, error) {
 	}
 	parts := strings.SplitN(line, "  ", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("invalid backup checksum format in %q", checksumPath)
+		return "", fmt.Errorf("%w: invalid backup checksum format in %q", ErrInvalidInput, checksumPath)
 	}
 	sum, err := hex.DecodeString(parts[0])
 	if err != nil || len(sum) != sha256.Size {
-		return "", fmt.Errorf("invalid SHA-256 checksum in %q", checksumPath)
+		return "", fmt.Errorf("%w: invalid SHA-256 checksum in %q", ErrInvalidInput, checksumPath)
 	}
 	if parts[1] != filepath.Base(backupPath) {
-		return "", fmt.Errorf("backup checksum name mismatch in %q", checksumPath)
+		return "", fmt.Errorf("%w: backup checksum name mismatch in %q", ErrInvalidInput, checksumPath)
 	}
 	return hex.EncodeToString(sum), nil
 }
@@ -155,7 +165,7 @@ func inspectRestoreDestination(dataDir string) (restoreDestination, error) {
 	info, err := os.Lstat(dataDir)
 	if err == nil {
 		if !info.IsDir() {
-			return restoreDestination{}, fmt.Errorf("restore destination %q is not a directory", dataDir)
+			return restoreDestination{}, fmt.Errorf("%w: restore destination %q is not a directory", ErrConflict, dataDir)
 		}
 		entries, err := os.ReadDir(dataDir)
 		if err != nil {
@@ -213,7 +223,7 @@ func publishRestore(tempDir, dataDir string, replaceAuthorized bool) error {
 
 	if !replaceAuthorized {
 		if destination.nonEmpty {
-			return fmt.Errorf("restore destination %q became non-empty during restore; rerun with --force or confirm replacement", dataDir)
+			return fmt.Errorf("%w: restore destination %q became non-empty during restore; rerun with --force or confirm replacement", ErrConflict, dataDir)
 		}
 		if err := os.Remove(dataDir); err != nil {
 			return fmt.Errorf("prepare empty restore destination %q: %w", dataDir, err)

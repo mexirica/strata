@@ -168,6 +168,46 @@ strata gc
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
 
+### JSON output and exit codes
+
+Add `--json` to any command for the versioned Strata CLI protocol. The default
+human-readable output remains unchanged.
+
+Successful results are written as one JSON object to stdout:
+
+```json
+{"schema":"strata.v1","ok":true,"command":"add","data":{"cid":"..."}}
+```
+
+Errors are written as one JSON object to stderr:
+
+```json
+{"schema":"strata.v1","ok":false,"error":{"code":"corruption","message":"...","details":null}}
+```
+
+Stdout is reserved for command results. Prompts, warnings, and diagnostics use
+stderr. In JSON mode, restore prompts are replaced by a structured
+`confirmation_required` error unless `--force` is supplied.
+
+Stable exit codes are:
+
+| Code | Category | Meaning |
+| --- | --- | --- |
+| `0` | success | The command completed successfully |
+| `1` | unknown | An unclassified internal or operational failure |
+| `2` | invalid_input | Invalid arguments or configuration |
+| `3` | conflict | Repository incompatibility or conflicting destination state |
+| `4` | corruption | Corrupt repository or backup data |
+| `5` | cancellation | Context cancellation or restore cancellation |
+| `6` | io | Storage, filesystem, backup, or restore I/O failure |
+
+The `schema` value identifies the CLI envelope version. `error.code` and command
+payload field names are stable machine-readable contracts; human-readable
+`error.message` text is not. Additive fields may be introduced within the same
+schema version. Removing or changing an existing field requires a new schema
+version. These rules apply only to CLI JSON and do not change persisted CID,
+manifest, metadata, or Badger formats.
+
 ### Backup and restore
 
 Create a repository backup and its SHA-256 sidecar:

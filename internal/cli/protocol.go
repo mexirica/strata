@@ -1,0 +1,245 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"syscall"
+
+	"github.com/mexirica/strata/internal/content/cas"
+	"github.com/mexirica/strata/internal/content/chunker"
+	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/file"
+	"github.com/mexirica/strata/internal/maintenance"
+	"github.com/mexirica/strata/internal/repository"
+	"github.com/mexirica/strata/internal/repository/metadata"
+	"github.com/mexirica/strata/internal/storage"
+	"github.com/spf13/cobra"
+)
+
+const (
+	SchemaVersion = "strata.v1"
+
+	ExitSuccess      = 0
+	ExitUnknown      = 1
+	ExitInvalidInput = 2
+	ExitConflict     = 3
+	ExitCorruption   = 4
+	ExitCancellation = 5
+	ExitIO           = 6
+)
+
+var (
+	ErrInvalidInput = errors.New("invalid input")
+	ErrConflict     = errors.New("operation conflict")
+	ErrCorruption   = errors.New("data corruption")
+)
+
+type ErrorCategory string
+
+const (
+	CategoryInvalidInput ErrorCategory = "invalid_input"
+	CategoryConflict     ErrorCategory = "conflict"
+	CategoryCorruption   ErrorCategory = "corruption"
+	CategoryCancellation ErrorCategory = "cancellation"
+	CategoryIO           ErrorCategory = "io"
+	CategoryUnknown      ErrorCategory = "unknown"
+)
+
+type ResultEnvelope struct {
+	Schema  string `json:"schema"`
+	OK      bool   `json:"ok"`
+	Command string `json:"command"`
+	Data    any    `json:"data"`
+}
+
+type ErrorEnvelope struct {
+	Schema string              `json:"schema"`
+	OK     bool                `json:"ok"`
+	Error  ErrorEnvelopeDetail `json:"error"`
+}
+
+type ErrorEnvelopeDetail struct {
+	Code    ErrorCategory `json:"code"`
+	Message string        `json:"message"`
+	Details any           `json:"details,omitempty"`
+}
+
+type classifiedError struct {
+	err      error
+	category ErrorCategory
+	details  any
+}
+
+func (e *classifiedError) Error() string { return e.err.Error() }
+func (e *classifiedError) Unwrap() error { return e.err }
+
+func classifyError(err error) (ErrorCategory, any) {
+	if err == nil {
+		return CategoryUnknown, nil
+	}
+	var classified *classifiedError
+	if errors.As(err, &classified) {
+		return classified.category, classified.details
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return CategoryCancellation, nil
+	}
+	if errors.Is(err, ErrInvalidInput) ||
+		errors.Is(err, repository.ErrInvalidConfig) ||
+		errors.Is(err, cid.ErrInvalidCID) ||
+		errors.Is(err, cid.ErrUnsupportedAlgorithm) ||
+		errors.Is(err, cas.ErrInvalidCID) ||
+		errors.Is(err, cas.ErrInvalidConfig) ||
+		errors.Is(err, chunker.ErrInvalidConfig) ||
+		errors.Is(err, file.ErrInvalidConfig) ||
+		errors.Is(err, file.ErrInvalidName) ||
+		errors.Is(err, file.ErrInvalidManifest) ||
+		errors.Is(err, file.ErrUnsupportedVersion) ||
+		errors.Is(err, maintenance.ErrInvalidConfig) ||
+		errors.Is(err, metadata.ErrInvalidRepositoryMetadata) ||
+		errors.Is(err, metadata.ErrUnsupportedRepositoryVersion) {
+		return CategoryInvalidInput, nil
+	}
+	if errors.Is(err, ErrConflict) ||
+		errors.Is(err, storage.ErrContentMismatch) ||
+		errors.Is(err, metadata.ErrIncompatibleRepository) ||
+		errors.Is(err, metadata.ErrLegacyRepository) {
+		return CategoryConflict, nil
+	}
+	var restoreIntegrity *repository.RestoreIntegrityError
+	if errors.As(err, &restoreIntegrity) {
+		return CategoryCorruption, scrubIssueDetails(restoreIntegrity.Issues)
+	}
+	if errors.Is(err, ErrCorruption) ||
+		errors.Is(err, cas.ErrCorruptedChunk) ||
+		errors.Is(err, file.ErrCorruptedManifest) ||
+		errors.Is(err, metadata.ErrCorruptedRepositoryMetadata) {
+		return CategoryCorruption, nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return CategoryConflict, nil
+	}
+	if errors.Is(err, storage.ErrNoSpace) ||
+		errors.Is(err, storage.ErrNotFound) ||
+		errors.Is(err, storage.ErrClosed) ||
+		errors.Is(err, syscall.ENOSPC) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, io.EOF) {
+		return CategoryIO, nil
+	}
+	return CategoryUnknown, nil
+}
+
+func ExitCode(err error) int {
+	if err == nil {
+		return ExitSuccess
+	}
+	category, _ := classifyError(err)
+	switch category {
+	case CategoryInvalidInput:
+		return ExitInvalidInput
+	case CategoryConflict:
+		return ExitConflict
+	case CategoryCorruption:
+		return ExitCorruption
+	case CategoryCancellation:
+		return ExitCancellation
+	case CategoryIO:
+		return ExitIO
+	default:
+		return ExitUnknown
+	}
+}
+
+func WriteJSONSuccess(writer io.Writer, command string, data any) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(ResultEnvelope{
+		Schema:  SchemaVersion,
+		OK:      true,
+		Command: command,
+		Data:    data,
+	})
+}
+
+func WriteJSONError(writer io.Writer, err error) error {
+	category, details := classifyError(err)
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(ErrorEnvelope{
+		Schema: SchemaVersion,
+		OK:     false,
+		Error: ErrorEnvelopeDetail{
+			Code:    category,
+			Message: err.Error(),
+			Details: details,
+		},
+	})
+}
+
+func NewIntegrityError(err error, issues []maintenance.ScrubIssue) error {
+	category := CategoryCorruption
+	if err == nil {
+		err = fmt.Errorf("scrub repository integrity check found %d issue(s)", len(issues))
+	} else {
+		classified, _ := classifyError(err)
+		if classified != CategoryUnknown {
+			category = classified
+		}
+	}
+	return &classifiedError{err: err, category: category, details: scrubIssueDetails(issues)}
+}
+
+func scrubIssueDetails(issues []maintenance.ScrubIssue) []map[string]any {
+	if len(issues) == 0 {
+		return nil
+	}
+	details := make([]map[string]any, 0, len(issues))
+	for _, issue := range issues {
+		item := map[string]any{"kind": issue.Kind.String()}
+		if issue.ManifestCID != nil {
+			item["manifest_cid"] = issue.ManifestCID.String()
+		}
+		if issue.ChunkCID != nil {
+			item["chunk_cid"] = issue.ChunkCID.String()
+		}
+		if issue.Err != nil {
+			item["error"] = issue.Err.Error()
+		}
+		details = append(details, item)
+	}
+	return details
+}
+
+type jsonExecutionError struct {
+	err error
+}
+
+func (e *jsonExecutionError) Error() string { return e.err.Error() }
+func (e *jsonExecutionError) Unwrap() error { return e.err }
+
+func IsJSONError(err error) bool {
+	var jsonErr *jsonExecutionError
+	return errors.As(err, &jsonErr)
+}
+
+func exactArgs(n int) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) != n {
+			return fmt.Errorf("%w: accepts %d arg(s), received %d", ErrInvalidInput, n, len(args))
+		}
+		return nil
+	}
+}
+
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) != 0 {
+		return fmt.Errorf("%w: accepts no args, received %d", ErrInvalidInput, len(args))
+	}
+	return nil
+}

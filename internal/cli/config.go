@@ -49,7 +49,7 @@ func loadConfig(path string) (config, error) {
 	}
 	var cfg config
 	if err := v.Unmarshal(&cfg); err != nil {
-		return config{}, fmt.Errorf("decode config %q: %w", path, err)
+		return config{}, fmt.Errorf("%w: decode config %q: %w", ErrInvalidInput, path, err)
 	}
 	if !filepath.IsAbs(cfg.DataDir) {
 		cfg.DataDir = filepath.Join(filepath.Dir(path), cfg.DataDir)
@@ -65,7 +65,7 @@ func (c config) repositoryConfig() (repository.Config, error) {
 	case "sha256":
 		algorithm = cid.AlgSHA256
 	default:
-		return repository.Config{}, fmt.Errorf("unsupported hash_algorithm %q", c.HashAlgorithm)
+		return repository.Config{}, fmt.Errorf("%w: unsupported hash_algorithm %q", ErrInvalidInput, c.HashAlgorithm)
 	}
 	return repository.Config{
 		DataDir:       c.DataDir,

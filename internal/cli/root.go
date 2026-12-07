@@ -12,6 +12,7 @@ import (
 
 type application struct {
 	configPath          string
+	jsonOutput          bool
 	closeRepositoryFunc func(*repository.Repository) error
 }
 
@@ -26,7 +27,11 @@ func newRootCommand(app *application) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	})
 	root.PersistentFlags().StringVar(&app.configPath, "config", "strata.yaml", "configuration file")
+	root.PersistentFlags().BoolVar(&app.jsonOutput, "json", false, "emit the Strata JSON protocol")
 	root.AddCommand(
 		app.initCommand(),
 		app.addCommand(),
@@ -42,7 +47,23 @@ func newRootCommand(app *application) *cobra.Command {
 }
 
 func Execute() error {
-	return NewRootCommand().Execute()
+	app := &application{}
+	root := newRootCommand(app)
+	err := root.Execute()
+	if err != nil && app.jsonOutput {
+		if writeErr := WriteJSONError(root.ErrOrStderr(), err); writeErr != nil {
+			return errors.Join(err, fmt.Errorf("write JSON error: %w", writeErr))
+		}
+		return &jsonExecutionError{err: err}
+	}
+	return err
+}
+
+func (a *application) writeSuccess(cmd *cobra.Command, command string, data any) error {
+	if a.jsonOutput {
+		return WriteJSONSuccess(cmd.OutOrStdout(), command, data)
+	}
+	return nil
 }
 
 // withRepository owns the repository lifetime for one command. An operation failure

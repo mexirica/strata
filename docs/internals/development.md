@@ -120,6 +120,22 @@ Create mutable fixtures inside each subtest so cases remain independent. Only
 share fixtures when cases do not change their state. Keep tables local to their
 test and avoid generic test runners or one-row tables.
 
+## CLI Protocol Tests
+
+CLI output contracts use independent JSON golden files under
+`internal/cli/testdata/`. Decode each golden and the generated value before
+comparing; do not derive expected JSON from Go structs or constants.
+
+Test stdout and stderr separately. JSON success must produce exactly one result
+object on stdout and no human text on stdout; JSON errors must produce exactly
+one error object on stderr and no result on stdout. Plain-text tests continue to
+assert existing human-readable strings and channel behavior.
+
+Subprocess tests must cover stable exit codes, JSON validity, prompt/channel
+ownership, cancellation, ENOSPC, and mutation success suppression after close
+failure. A new command-specific JSON field may be additive within `strata.v1`;
+a field removal or semantic change requires an envelope schema version bump.
+
 Preserve sequential integration tests when later steps depend on earlier ones,
 including lifecycle, persistence, pagination, and concurrency workflows. Keep
 single-scenario tests and fuzz targets in their natural form. Setup, assertion,
