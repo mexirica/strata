@@ -13,7 +13,7 @@ func (a *application) initCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize a Strata repository",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := ensureDefaultConfig(a.configPath); err != nil {
 				return err
@@ -39,6 +39,9 @@ func (a *application) initCommand() *cobra.Command {
 			}
 			if err := a.closeRepository(n); err != nil {
 				return fmt.Errorf("close repository %q: %w", repoConfig.DataDir, err)
+			}
+			if a.jsonOutput {
+				return a.writeSuccess(cmd, "init", map[string]any{"data_dir": cfg.DataDir})
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "initialized repository in %s\n", cfg.DataDir)
 			return err

@@ -22,12 +22,15 @@ func (a *application) backupCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "backup <destination-base>",
 		Short: "Create a consistent backup as <destination-base>.backup.strata",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			destination := getBackupDestination(args[0])
 			sumHex, err := a.runBackup(cmd.Context(), destination)
 			if err != nil {
 				return err
+			}
+			if a.jsonOutput {
+				return a.writeSuccess(cmd, "backup", map[string]any{"backup": destination, "sha256": sumHex})
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "backup=%s sha256=%s\n", destination, sumHex)
 			return err
@@ -136,7 +139,7 @@ func publishBackupFiles(backupTmpPath, destination, checksumTmpPath, checksumPat
 
 func ensurePathDoesNotExist(path, label string) error {
 	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("%s %q already exists", label, path)
+		return fmt.Errorf("%w: %s %q already exists", ErrConflict, label, path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("stat %s %q: %w", label, path, err)
 	}

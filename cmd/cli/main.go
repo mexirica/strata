@@ -9,7 +9,10 @@ import (
 
 func main() {
 	if err := cli.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		// JSON mode is emitted by cli.Execute; plain mode owns its stderr here.
+		if !cli.IsJSONError(err) {
+			fmt.Fprintln(os.Stderr, "error:", err)
+		}
+		os.Exit(cli.ExitCode(err))
 	}
 }

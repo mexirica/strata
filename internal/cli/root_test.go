@@ -12,10 +12,86 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
 	"github.com/mexirica/strata/internal/storage"
 )
+
+func TestCLI_ScrubProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		json       bool
+		corrupt    bool
+		closeError bool
+		wantExit   int
+	}{
+		{name: "JSON success", json: true, wantExit: ExitSuccess},
+		{name: "JSON close failure", json: true, closeError: true, wantExit: ExitIO},
+		{name: "plain findings", corrupt: true, wantExit: ExitCorruption},
+		{name: "JSON findings", json: true, corrupt: true, wantExit: ExitCorruption},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "strata.yaml")
+			executeCommand(t, "--config", configPath, "init")
+			if tc.corrupt {
+				insertCorruptedManifest(t, filepath.Join(filepath.Dir(configPath), ".strata", "data"))
+			}
+			var stdout bytes.Buffer
+			app := &application{closeRepositoryFunc: func(repo *repository.Repository) error {
+				if tc.json && stdout.Len() != 0 {
+					t.Errorf("scrub emitted JSON before repository close: %q", stdout.String())
+				}
+				if err := repo.Close(); err != nil {
+					return err
+				}
+				if tc.closeError {
+					return syscall.EIO
+				}
+				return nil
+			}}
+			command := newRootCommand(app)
+			command.SetOut(&stdout)
+			command.SetArgs([]string{"--config", configPath, fmt.Sprintf("--json=%t", tc.json), "scrub"})
+			err := command.Execute()
+			if ExitCode(err) != tc.wantExit {
+				t.Fatalf("scrub error = %v, exit = %d, want %d", err, ExitCode(err), tc.wantExit)
+			}
+			if tc.json && err != nil && stdout.Len() != 0 {
+				t.Fatalf("scrub failure wrote stdout: %q", stdout.String())
+			}
+			if tc.json && err == nil && stdout.String() != "{\"schema\":\"strata.v1\",\"ok\":true,\"command\":\"scrub\",\"data\":{\"issues\":[]}}\n" {
+				t.Fatalf("scrub success envelope = %q", stdout.String())
+			}
+			if !tc.json && (!strings.Contains(stdout.String(), "kind=corrupted_manifest") || !strings.HasSuffix(stdout.String(), "issues=1\n")) {
+				t.Fatalf("plain scrub output changed: %q", stdout.String())
+			}
+		})
+	}
+}
+
+func insertCorruptedManifest(t *testing.T, dataDir string) {
+	t.Helper()
+	db, err := storage.NewBadger(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	valueCID, err := cid.ParseCID("1e20" + strings.Repeat("ff", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put(context.Background(), append([]byte("manifest:"), valueCID.Bytes()...), []byte("corrupt manifest")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestCLI_NoSpaceCloseSuppressesSuccess(t *testing.T) {
 	for _, operation := range []string{"add", "remove", "gc", "init"} {
