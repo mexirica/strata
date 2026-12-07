@@ -182,7 +182,7 @@ Successful results are written as one JSON object to stdout:
 Errors are written as one JSON object to stderr:
 
 ```json
-{"schema":"strata.v1","ok":false,"error":{"code":"corruption","message":"...","details":null}}
+{"schema":"strata.v1","ok":false,"error":{"code":"corruption","message":"..."}}
 ```
 
 Stdout is reserved for command results. Prompts, warnings, and diagnostics use
@@ -203,9 +203,13 @@ Stable exit codes are:
 
 The `schema` value identifies the CLI envelope version. `error.code` and command
 payload field names are stable machine-readable contracts; human-readable
-`error.message` text is not. Additive fields may be introduced within the same
-schema version. Removing or changing an existing field requires a new schema
-version. These rules apply only to CLI JSON and do not change persisted CID,
+`error.message` text is not. `error.details` is optional and omitted when no
+structured diagnostics are available. JSON listings are staged in a temporary
+file and emitted only after listing and repository close succeed; memory usage
+is bounded by one page, while temporary disk usage grows with the result size.
+Additive fields may be introduced within the same schema version. Removing or
+changing an existing field requires a new schema version. These rules apply only
+to CLI JSON and do not change persisted CID,
 manifest, metadata, or Badger formats.
 
 ### Backup and restore
@@ -240,10 +244,11 @@ the configuration used by Strata to the restored directory.
 
 ### Recovering from a full disk
 
-Commands return exit code 1 on failure. When the underlying error retains
-`ENOSPC`, Strata reports no space left on device and the affected repository,
-configuration, or destination directory. A failure during repository close is
-reported even if the file was already committed; `add` prints its success CID
+Commands return the categorized exit codes above on failure. When the underlying
+error retains `ENOSPC`, Strata returns I/O exit code 6 and reports no space left
+on device and the affected repository, configuration, or destination directory.
+A failure during repository close is reported even if the file was already
+committed; `add` prints its success CID
 only after the repository closes successfully.
 
 1. Stop writes and free space outside the repository, or increase its storage

@@ -194,7 +194,7 @@ commit. Persistent close tests exercise both phases and reopen through Repositor
 before-close injection leaves the backend open, so harness cleanup closes it
 without injection. CLI tests inject a close error after actually closing Repository
 and verify that mutation success output is suppressed. On Linux the executable
-test directs output to `/dev/full` to verify exit code 1 without filling a disk.
+test directs output to `/dev/full` to verify I/O exit code 6 without filling a disk.
 
 These are deterministic failure-propagation and persisted-state tests, not
 certification of actual filesystem exhaustion or Badger shutdown recovery.

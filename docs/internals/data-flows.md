@@ -99,6 +99,10 @@ hash-verified, and decoded; one corrupt manifest aborts the page rather than
 returning untrusted metadata.
 
 The repository facade and CLI use pages of at most 1,000 manifests.
+JSON CLI listings encode each page into a temporary file rather than retaining
+the complete listing in memory. The single result envelope reaches stdout only
+after listing and repository Close succeed. Temporary files are closed and
+removed on every exit path; staging failures leave stdout empty.
 
 ## Delete
 

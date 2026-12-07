@@ -50,7 +50,7 @@ func (a *application) scrubCommand() *cobra.Command {
 		Short: "Check repository integrity",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				issues, err := n.Scrub(cmd.Context())
 				if err != nil {
 					return NewIntegrityError(fmt.Errorf("scrub repository: %w", err), issues)
@@ -59,17 +59,20 @@ func (a *application) scrubCommand() *cobra.Command {
 					if len(issues) > 0 {
 						return NewIntegrityError(nil, issues)
 					}
-					return a.writeSuccess(cmd, "scrub", map[string]any{"issues": []map[string]any{}})
+					return nil
 				}
 				for _, issue := range issues {
 					fmt.Fprintln(cmd.OutOrStdout(), issue.String())
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "issues=%d\n", len(issues))
 				if len(issues) > 0 {
-					return fmt.Errorf("repository integrity check found %d issue(s)", len(issues))
+					return NewIntegrityError(fmt.Errorf("repository integrity check found %d issue(s)", len(issues)), issues)
 				}
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			return a.writeSuccess(cmd, "scrub", map[string]any{"issues": []map[string]any{}})
 		},
 	}
 }

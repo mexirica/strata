@@ -21,8 +21,10 @@ import (
 )
 
 const (
+	// SchemaVersion identifies the version of the CLI JSON envelopes.
 	SchemaVersion = "strata.v1"
 
+	// ExitSuccess through ExitIO are the stable CLI process exit codes.
 	ExitSuccess      = 0
 	ExitUnknown      = 1
 	ExitInvalidInput = 2
@@ -33,13 +35,18 @@ const (
 )
 
 var (
+	// ErrInvalidInput identifies rejected arguments, configuration, or input data.
 	ErrInvalidInput = errors.New("invalid input")
-	ErrConflict     = errors.New("operation conflict")
-	ErrCorruption   = errors.New("data corruption")
+	// ErrConflict identifies incompatible repository or destination state.
+	ErrConflict = errors.New("operation conflict")
+	// ErrCorruption identifies failed integrity verification.
+	ErrCorruption = errors.New("data corruption")
 )
 
+// ErrorCategory is a stable machine-readable CLI error classification.
 type ErrorCategory string
 
+// CLI error categories are independent of the selected output format.
 const (
 	CategoryInvalidInput ErrorCategory = "invalid_input"
 	CategoryConflict     ErrorCategory = "conflict"
@@ -49,6 +56,7 @@ const (
 	CategoryUnknown      ErrorCategory = "unknown"
 )
 
+// ResultEnvelope describes one successful command result on stdout.
 type ResultEnvelope struct {
 	Schema  string `json:"schema"`
 	OK      bool   `json:"ok"`
@@ -56,12 +64,14 @@ type ResultEnvelope struct {
 	Data    any    `json:"data"`
 }
 
+// ErrorEnvelope describes one command failure on stderr.
 type ErrorEnvelope struct {
 	Schema string              `json:"schema"`
 	OK     bool                `json:"ok"`
 	Error  ErrorEnvelopeDetail `json:"error"`
 }
 
+// ErrorEnvelopeDetail includes optional structured diagnostics for a failure.
 type ErrorEnvelopeDetail struct {
 	Code    ErrorCategory `json:"code"`
 	Message string        `json:"message"`
@@ -88,6 +98,10 @@ func classifyError(err error) (ErrorCategory, any) {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return CategoryCancellation, nil
 	}
+	var restoreIntegrity *repository.RestoreIntegrityError
+	if errors.As(err, &restoreIntegrity) {
+		return CategoryCorruption, scrubIssueDetails(restoreIntegrity.Issues)
+	}
 	if errors.Is(err, ErrInvalidInput) ||
 		errors.Is(err, repository.ErrInvalidConfig) ||
 		errors.Is(err, cid.ErrInvalidCID) ||
@@ -97,6 +111,8 @@ func classifyError(err error) (ErrorCategory, any) {
 		errors.Is(err, chunker.ErrInvalidConfig) ||
 		errors.Is(err, file.ErrInvalidConfig) ||
 		errors.Is(err, file.ErrInvalidName) ||
+		errors.Is(err, file.ErrFileTooLarge) ||
+		errors.Is(err, file.ErrTooManyChunks) ||
 		errors.Is(err, file.ErrInvalidManifest) ||
 		errors.Is(err, file.ErrUnsupportedVersion) ||
 		errors.Is(err, maintenance.ErrInvalidConfig) ||
@@ -110,13 +126,11 @@ func classifyError(err error) (ErrorCategory, any) {
 		errors.Is(err, metadata.ErrLegacyRepository) {
 		return CategoryConflict, nil
 	}
-	var restoreIntegrity *repository.RestoreIntegrityError
-	if errors.As(err, &restoreIntegrity) {
-		return CategoryCorruption, scrubIssueDetails(restoreIntegrity.Issues)
-	}
 	if errors.Is(err, ErrCorruption) ||
 		errors.Is(err, cas.ErrCorruptedChunk) ||
 		errors.Is(err, file.ErrCorruptedManifest) ||
+		errors.Is(err, file.ErrChunkSizeMismatch) ||
+		errors.Is(err, file.ErrManifestSizeMismatch) ||
 		errors.Is(err, metadata.ErrCorruptedRepositoryMetadata) {
 		return CategoryCorruption, nil
 	}
@@ -132,9 +146,17 @@ func classifyError(err error) (ErrorCategory, any) {
 		errors.Is(err, io.EOF) {
 		return CategoryIO, nil
 	}
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	var syscallErr *os.SyscallError
+	var errno syscall.Errno
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) || errors.As(err, &syscallErr) || errors.As(err, &errno) {
+		return CategoryIO, nil
+	}
 	return CategoryUnknown, nil
 }
 
+// ExitCode maps a command error to its stable exit code; nil means success.
 func ExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
@@ -156,6 +178,8 @@ func ExitCode(err error) int {
 	}
 }
 
+// WriteJSONSuccess writes one result envelope without closing writer.
+// Encoding or write failures are returned and may leave partial output.
 func WriteJSONSuccess(writer io.Writer, command string, data any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetEscapeHTML(false)
@@ -167,6 +191,8 @@ func WriteJSONSuccess(writer io.Writer, command string, data any) error {
 	})
 }
 
+// WriteJSONError writes one error envelope without closing writer. err must be
+// non-nil. Encoding or write failures are returned and may leave partial output.
 func WriteJSONError(writer io.Writer, err error) error {
 	category, details := classifyError(err)
 	encoder := json.NewEncoder(writer)
@@ -182,6 +208,8 @@ func WriteJSONError(writer io.Writer, err error) error {
 	})
 }
 
+// NewIntegrityError attaches scrub diagnostics to err, preserving its category
+// when known. A nil err describes integrity findings with the corruption category.
 func NewIntegrityError(err error, issues []maintenance.ScrubIssue) error {
 	category := CategoryCorruption
 	if err == nil {
@@ -223,6 +251,7 @@ type jsonExecutionError struct {
 func (e *jsonExecutionError) Error() string { return e.err.Error() }
 func (e *jsonExecutionError) Unwrap() error { return e.err }
 
+// IsJSONError reports whether Execute has already written err as JSON to stderr.
 func IsJSONError(err error) bool {
 	var jsonErr *jsonExecutionError
 	return errors.As(err, &jsonErr)

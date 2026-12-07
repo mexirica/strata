@@ -16,6 +16,7 @@ type application struct {
 	closeRepositoryFunc func(*repository.Repository) error
 }
 
+// NewRootCommand constructs an independent CLI command tree.
 func NewRootCommand() *cobra.Command {
 	return newRootCommand(&application{})
 }
@@ -46,6 +47,8 @@ func newRootCommand(app *application) *cobra.Command {
 	return root
 }
 
+// Execute runs the CLI and writes failures to stderr in JSON mode. IsJSONError
+// identifies errors already emitted, so callers can avoid duplicate diagnostics.
 func Execute() error {
 	app := &application{}
 	root := newRootCommand(app)

@@ -140,7 +140,7 @@ func readBackupChecksum(backupPath string) (string, error) {
 	}
 	line := strings.TrimRight(string(data), "\r\n")
 	if strings.Contains(line, "\n") {
-		return "", fmt.Errorf("invalid backup checksum format in %q", checksumPath)
+		return "", fmt.Errorf("%w: invalid backup checksum format in %q", ErrInvalidInput, checksumPath)
 	}
 	parts := strings.SplitN(line, "  ", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {

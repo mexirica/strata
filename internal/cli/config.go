@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,10 @@ func loadConfig(path string) (config, error) {
 	v.SetDefault("max_chunks", defaults.MaxChunks)
 	v.SetDefault("max_name_bytes", defaults.MaxNameBytes)
 	if err := v.ReadInConfig(); err != nil {
+		var parseErr viper.ConfigParseError
+		if errors.As(err, &parseErr) {
+			return config{}, fmt.Errorf("%w: read config %q: %w", ErrInvalidInput, path, err)
+		}
 		return config{}, fmt.Errorf("read config %q: %w", path, err)
 	}
 	var cfg config

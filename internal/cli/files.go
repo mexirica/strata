@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -108,27 +110,7 @@ func (a *application) listCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.jsonOutput {
-				items := make([]map[string]any, 0)
-				err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-					var cursor *cid.CID
-					for {
-						manifests, next, err := n.List(cmd.Context(), cursor, listPageSize)
-						if err != nil {
-							return fmt.Errorf("list files: %w", err)
-						}
-						for _, stored := range manifests {
-							items = append(items, map[string]any{"cid": stored.CID.String(), "size": stored.Manifest.Size, "name": stored.Manifest.Name})
-						}
-						if next == nil {
-							return nil
-						}
-						cursor = next
-					}
-				})
-				if err != nil {
-					return err
-				}
-				return a.writeSuccess(cmd, "list", map[string]any{"items": items})
+				return a.writeJSONList(cmd)
 			}
 			return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 				writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
@@ -151,6 +133,75 @@ func (a *application) listCommand() *cobra.Command {
 			})
 		},
 	}
+}
+
+// writeJSONList stages the complete envelope on disk, keeping only one page in
+// memory and withholding stdout until listing and repository close succeed.
+func (a *application) writeJSONList(cmd *cobra.Command) (err error) {
+	staged, err := os.CreateTemp("", "strata-list-*.json")
+	if err != nil {
+		return fmt.Errorf("create listing temporary file: %w", err)
+	}
+	defer func() {
+		if closeErr := staged.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close listing temporary file: %w", closeErr))
+		}
+		if removeErr := os.Remove(staged.Name()); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove listing temporary file: %w", removeErr))
+		}
+	}()
+	writer := bufio.NewWriter(staged)
+	if _, err := fmt.Fprintf(writer, `{"schema":%q,"ok":true,"command":"list","data":{"items":[`, SchemaVersion); err != nil {
+		return fmt.Errorf("write listing header: %w", err)
+	}
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+		var cursor *cid.CID
+		first := true
+		for {
+			manifests, next, err := n.List(cmd.Context(), cursor, listPageSize)
+			if err != nil {
+				return fmt.Errorf("list files: %w", err)
+			}
+			for _, stored := range manifests {
+				if !first {
+					if _, err := writer.WriteString(","); err != nil {
+						return fmt.Errorf("write listing separator: %w", err)
+					}
+				}
+				item := struct {
+					CID  string `json:"cid"`
+					Size int64  `json:"size"`
+					Name string `json:"name"`
+				}{stored.CID.String(), stored.Manifest.Size, stored.Manifest.Name}
+				if err := encoder.Encode(item); err != nil {
+					return fmt.Errorf("encode listing item: %w", err)
+				}
+				first = false
+			}
+			if next == nil {
+				break
+			}
+			cursor = next
+		}
+		if _, err := writer.WriteString("]}}\n"); err != nil {
+			return fmt.Errorf("write listing footer: %w", err)
+		}
+		if err := writer.Flush(); err != nil {
+			return fmt.Errorf("flush listing temporary file: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if _, err := staged.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind listing temporary file: %w", err)
+	}
+	if _, err := io.Copy(cmd.OutOrStdout(), staged); err != nil {
+		return fmt.Errorf("write JSON listing: %w", err)
+	}
+	return nil
 }
 
 func (a *application) removeCommand() *cobra.Command {
