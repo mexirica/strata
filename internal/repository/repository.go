@@ -335,6 +335,14 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 	return r.scrubber.Run(ctx)
 }
 
+// ScrubManifest checks one manifest and its referenced chunks under the same
+// exclusive lock as Scrub.
+func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.scrubber.RunManifest(ctx, manifestCID)
+}
+
 // Backup uses an exclusive lock to provide one repository-wide temporal
 // snapshot across manifests, chunks, and metadata during stream export.
 func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {

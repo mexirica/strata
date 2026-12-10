@@ -152,6 +152,28 @@ func TestProtocolInputErrors(t *testing.T) {
 	}
 }
 
+func TestProtocolScrubPartialFindingsPreserveOperationalExit(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  int
+	}{
+		{cause: errors.New("backend read failed"), want: ExitUnknown},
+		{cause: context.Canceled, want: ExitCancellation},
+	} {
+		t.Run(tc.cause.Error(), func(t *testing.T) {
+			err := NewIntegrityError(tc.cause, []maintenance.ScrubIssue{{Kind: maintenance.IssueMissingChunk, Err: storage.ErrNotFound}})
+			if ExitCode(err) != tc.want || !errors.Is(err, tc.cause) {
+				t.Fatalf("error = %v, exit = %d, want %d", err, ExitCode(err), tc.want)
+			}
+			_, details := classifyError(err)
+			findings, ok := details.([]scrubFinding)
+			if !ok || len(findings) != 1 || findings[0].Kind != "missing_chunk" {
+				t.Fatalf("missing partial finding: %+v", details)
+			}
+		})
+	}
+}
+
 func TestProtocolRestoreIntegrityKeepsDetails(t *testing.T) {
 	for _, cause := range []error{file.ErrInvalidManifest, file.ErrUnsupportedVersion, storage.ErrNotFound} {
 		t.Run(cause.Error(), func(t *testing.T) {

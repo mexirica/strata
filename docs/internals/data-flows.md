@@ -141,12 +141,16 @@ work; a failed deletion does not increment `ChunksDeleted`.
 
 Scrub is a read-only diagnostic pass:
 
-1. enumerate manifest keys;
-2. load, hash-verify, and decode each manifest;
+1. enumerate manifest keys for a full scan, or fetch only the requested manifest
+   by CID for a targeted check;
+2. hash-verify and decode each selected manifest;
 3. load and hash-verify every referenced chunk and compare its reference size;
 4. compare the total successfully read bytes with the manifest size;
-5. report corrupted manifests, missing chunks, corrupted chunks, and size
-   mismatches.
+5. distinguish hash-corrupted manifests, invalid manifest contents, unsupported
+   manifest versions, missing or corrupted chunks, and size mismatches.
+
+An absent target CID is a lookup error, not evidence of damage. The targeted
+check does not enumerate other manifests, even when they reference the same chunks.
 
 The repository facade holds an exclusive repository lock for the complete pass.
 This prevents stores and deletes from changing the manifest set while scrub

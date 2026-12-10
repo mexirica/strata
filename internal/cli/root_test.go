@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ func TestCLI_ScrubProtocol(t *testing.T) {
 	}{
 		{name: "JSON success", json: true, wantExit: ExitSuccess},
 		{name: "JSON close failure", json: true, closeError: true, wantExit: ExitIO},
+		{name: "close failure with findings", json: true, closeError: true, corrupt: true, wantExit: ExitIO},
 		{name: "plain findings", corrupt: true, wantExit: ExitCorruption},
 		{name: "JSON findings", json: true, corrupt: true, wantExit: ExitCorruption},
 	} {
@@ -65,6 +67,91 @@ func TestCLI_ScrubProtocol(t *testing.T) {
 			}
 			if !tc.json && (!strings.Contains(stdout.String(), "kind=corrupted_manifest") || !strings.HasSuffix(stdout.String(), "issues=1\n")) {
 				t.Fatalf("plain scrub output changed: %q", stdout.String())
+			}
+		})
+	}
+}
+
+func TestCLI_ScrubTargetAndReport(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", config, "init")
+	input := filepath.Join(dir, "healthy")
+	if err := os.WriteFile(input, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	healthy := strings.TrimSpace(executeCommand(t, "--config", config, "add", input))
+	insertCorruptedManifest(t, filepath.Join(dir, ".strata", "data"))
+	broken := "1e20" + strings.Repeat("ff", 32)
+	absent := "1e20" + strings.Repeat("aa", 32)
+	for _, tc := range []struct {
+		name      string
+		target    string
+		wantExit  int
+		wantError string
+		persist   bool
+	}{
+		{name: "healthy despite unrelated damage", target: healthy, persist: true},
+		{name: "damaged target", target: broken, wantExit: ExitCorruption, wantError: "corruption", persist: true},
+		{name: "absent target", target: absent, wantExit: ExitIO, wantError: "io"},
+		{name: "malformed target", target: "invalid", wantExit: ExitInvalidInput, wantError: "invalid_input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "report.json")
+			var stdout, stderr bytes.Buffer
+			cmd := NewRootCommand()
+			cmd.SetOut(&stdout)
+			cmd.SetArgs([]string{"--config", config, "scrub", tc.target, "--json", "--report", path})
+			err := cmd.Execute()
+			if ExitCode(err) != tc.wantExit {
+				t.Fatalf("scrub exit = %d, want %d: %v", ExitCode(err), tc.wantExit, err)
+			}
+			if err != nil {
+				if stdout.Len() != 0 {
+					t.Fatalf("failure wrote stdout: %q", stdout.String())
+				}
+				if err := WriteJSONError(&stderr, err); err != nil {
+					t.Fatal(err)
+				}
+				var envelope struct {
+					Schema string `json:"schema"`
+					OK     bool   `json:"ok"`
+					Error  struct {
+						Code    string              `json:"code"`
+						Details []map[string]string `json:"details"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil || envelope.Schema != "strata.v1" || envelope.OK || envelope.Error.Code != tc.wantError {
+					t.Fatalf("unexpected error envelope: %s (%v)", stderr.String(), err)
+				}
+				if tc.wantExit == ExitCorruption {
+					findings := envelope.Error.Details
+					if len(findings) != 1 || findings[0]["kind"] != "corrupted_manifest" || findings[0]["manifest_cid"] != broken || findings[0]["error"] == "" || len(findings[0]) != 3 {
+						t.Fatalf("unexpected findings: %v", findings)
+					}
+				} else if len(envelope.Error.Details) != 0 {
+					t.Fatalf("unexpected findings: %v", envelope.Error.Details)
+				}
+			} else if want := fmt.Sprintf("{\"schema\":\"strata.v1\",\"ok\":true,\"command\":\"scrub\",\"data\":{\"manifest_cid\":%q,\"issues\":[]}}\n", healthy); stdout.String() != want {
+				t.Fatalf("success envelope = %q, want %q", stdout.String(), want)
+			}
+			got, err := os.ReadFile(path)
+			if !tc.persist {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("report should not exist: %v", err)
+				}
+				return
+			}
+			if want := stdout.String() + stderr.String(); err != nil || string(got) != want {
+				t.Fatalf("report = %q (%v), want %q", got, err, want)
+			}
+			retry := NewRootCommand()
+			retry.SetArgs([]string{"--config", config, "scrub", healthy, "--report", path})
+			if err := retry.Execute(); ExitCode(err) != ExitConflict {
+				t.Fatalf("existing report should conflict: %v", err)
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(got, after) {
+				t.Fatalf("existing report changed: %q (%v)", after, err)
 			}
 		})
 	}
