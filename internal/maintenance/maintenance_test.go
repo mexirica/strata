@@ -229,6 +229,40 @@ func TestScrubber_ReportsCorruptedManifestWithoutModifyingIt(t *testing.T) {
 	}
 }
 
+func TestScrubber_DistinguishesManifestProblems(t *testing.T) {
+	ctx := context.Background()
+	chunks, manifests, raw := setupMaintenance(t)
+	scrubber, err := maintenance.NewScrubber(chunks, manifests, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hasher.NewBlake3Hasher()
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		want  maintenance.IssueKind
+		cause error
+	}{
+		{name: "malformed", data: []byte("not a manifest"), want: maintenance.IssueInvalidManifest, cause: file.ErrInvalidManifest},
+		{name: "unsupported version", data: []byte("strata-manifest\x00\x00\xff\x00\x00\x00\x01x\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"), want: maintenance.IssueUnsupportedManifestVersion, cause: file.ErrUnsupportedVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := h.Hash(tc.data)
+			if err := raw.Put(ctx, append([]byte("manifest:"), manifest.Bytes()...), tc.data); err != nil {
+				t.Fatal(err)
+			}
+			issues, err := scrubber.RunManifest(ctx, manifest)
+			if err != nil || len(issues) != 1 {
+				t.Fatalf("issues = %+v, err = %v", issues, err)
+			}
+			issue := issues[0]
+			if issue.Kind != tc.want || !errors.Is(issue.Err, tc.cause) || issue.ManifestCID == nil || *issue.ManifestCID != manifest || issue.ChunkCID != nil {
+				t.Fatalf("unexpected finding: %+v", issue)
+			}
+		})
+	}
+}
+
 func TestGarbageCollector_RemovesChunkPersistedBeforeRestart(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "badger")
@@ -385,7 +419,7 @@ func TestMaintenance_RejectsInvalidManifestSizes(t *testing.T) {
 						if err != nil {
 							t.Fatalf("scrub: %v", err)
 						}
-						if len(issues) != 1 || issues[0].Kind != maintenance.IssueCorruptedManifest {
+						if len(issues) != 1 || issues[0].Kind != maintenance.IssueInvalidManifest {
 							t.Fatalf("want exactly one invalid-manifest issue, got %+v", issues)
 						}
 						if issues[0].ManifestCID == nil || *issues[0].ManifestCID != invalidCID || !errors.Is(issues[0].Err, file.ErrInvalidManifest) {

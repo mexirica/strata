@@ -164,7 +164,7 @@ strata gc
 | `strata restore <backup> <data-dir>` | Validate and restore a backup into a data directory |
 | `strata gc` | Remove chunks that are not referenced by any manifest |
 | `strata gc --dry-run` | Report unreferenced chunks without deleting them |
-| `strata scrub` | Verify the integrity of every manifest and chunk |
+| `strata scrub [manifest-cid]` | Verify all manifests and their referenced chunks, or check a single manifest by CID |
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
 
@@ -211,6 +211,38 @@ Additive fields may be introduced within the same schema version. Removing or
 changing an existing field requires a new schema version. These rules apply only
 to CLI JSON and do not change persisted CID,
 manifest, metadata, or Badger formats.
+
+### Integrity checks with scrub
+
+Run `strata scrub` for a full scan, or `strata scrub <manifest-cid>` to
+check only that manifest and the chunks it references. Unreferenced chunks are
+not checked. Scrub does not repair or delete data.
+
+In JSON mode a healthy check exits `0` and writes a `strata.v1` result to
+stdout with `data.issues: []` and, for a targeted check, `data.manifest_cid`.
+A completed check with findings exits `4`, leaves stdout empty, and writes a
+`strata.v1` error to stderr with `error.code: "corruption"` and an array in
+`error.details`. Each finding has a stable `kind`, `manifest_cid`, and a
+human-readable `error` describing the cause. Chunk-specific findings also have
+`chunk_cid`. An invalid CID exits `2`; a valid but absent target exits `6`, not
+`4`. Other operational failures use the shared exit codes and may include
+findings from the incomplete scan in `error.details`.
+
+Use `strata scrub <manifest-cid> --json --report scrub.json` to save the same
+JSON envelope to a new file. `--report` also works for full scans and without
+`--json`. It saves healthy and damaged results only after the scan and repository
+close complete, never overwrites an existing path, and does not change the
+stdout/stderr routing. A report write failure is an operational error.
+
+| Finding `kind` | Recommended action |
+| --- | --- |
+| `corrupted_manifest` | Verify a known-good backup and recover the manifest from it; the stored bytes could not be verified. |
+| `invalid_manifest` | Preserve the repository for diagnosis and recover the file from a trusted backup or original source. |
+| `unsupported_manifest_version` | Use a Strata release that supports the reported manifest version before treating the data as damaged. |
+| `missing_chunk` | Recover the affected file from a verified backup or original source; check fan-out with a full scrub. |
+| `corrupted_chunk` | Recover from a verified backup or original source and run a full scrub to identify other affected files. |
+| `chunk_size_mismatch` | Compare the file with a verified source or backup; the verified chunk length disagrees with its reference. |
+| `manifest_size_mismatch` | Address any related chunk findings first, then verify the file against a trusted source or backup. |
 
 ### Backup and restore
 
