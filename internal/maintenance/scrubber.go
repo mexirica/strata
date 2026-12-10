@@ -19,12 +19,18 @@ const (
 	IssueCorruptedChunk
 	IssueManifestSizeMismatch
 	IssueChunkSizeMismatch
+	IssueInvalidManifest
+	IssueUnsupportedManifestVersion
 )
 
 func (k IssueKind) String() string {
 	switch k {
 	case IssueCorruptedManifest:
 		return "corrupted_manifest"
+	case IssueInvalidManifest:
+		return "invalid_manifest"
+	case IssueUnsupportedManifestVersion:
+		return "unsupported_manifest_version"
 	case IssueMissingChunk:
 		return "missing_chunk"
 	case IssueCorruptedChunk:
@@ -88,7 +94,7 @@ func (s *Scrubber) Run(ctx context.Context) ([]ScrubIssue, error) {
 			return issues, err
 		}
 		for _, manifestCID := range manifestCIDs {
-			manifestIssues, err := s.inspectManifest(ctx, manifestCID)
+			manifestIssues, err := s.inspectManifest(ctx, manifestCID, true)
 			issues = append(issues, manifestIssues...)
 			if err != nil {
 				return issues, err
@@ -102,16 +108,35 @@ func (s *Scrubber) Run(ctx context.Context) ([]ScrubIssue, error) {
 	return issues, nil
 }
 
+// RunManifest inspects one manifest and its referenced chunks without listing
+// manifests. An absent target returns storage.ErrNotFound, not a finding.
+func (s *Scrubber) RunManifest(ctx context.Context, manifestCID cid.CID) ([]ScrubIssue, error) {
+	if ctx == nil {
+		return nil, errors.New("context is nil")
+	}
+	if !manifestCID.IsValid() {
+		return nil, cid.ErrInvalidCID
+	}
+	return s.inspectManifest(ctx, manifestCID, false)
+}
+
 // inspectManifest compares verified chunk lengths individually and in total.
 // Missing or corrupt chunks do not contribute bytes to the reconstructed size.
-func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID) ([]ScrubIssue, error) {
+func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID, listed bool) ([]ScrubIssue, error) {
 	manifest, err := s.manifestStore.Get(ctx, manifestCID)
 	if err != nil {
-		if errors.Is(err, file.ErrCorruptedManifest) || errors.Is(err, file.ErrInvalidManifest) || errors.Is(err, file.ErrUnsupportedVersion) || errors.Is(err, storage.ErrNotFound) {
-			manifestValue := manifestCID
-			return []ScrubIssue{{Kind: IssueCorruptedManifest, ManifestCID: &manifestValue, Err: err}}, nil
+		var kind IssueKind
+		switch {
+		case errors.Is(err, file.ErrCorruptedManifest), listed && errors.Is(err, storage.ErrNotFound):
+			kind = IssueCorruptedManifest
+		case errors.Is(err, file.ErrUnsupportedVersion):
+			kind = IssueUnsupportedManifestVersion
+		case errors.Is(err, file.ErrInvalidManifest):
+			kind = IssueInvalidManifest
+		default:
+			return nil, fmt.Errorf("read manifest %s: %w", manifestCID, err)
 		}
-		return nil, err
+		return []ScrubIssue{{Kind: kind, ManifestCID: &manifestCID, Err: err}}, nil
 	}
 
 	var issues []ScrubIssue
@@ -123,7 +148,7 @@ func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID) ([]
 			if errors.Is(err, storage.ErrNotFound) {
 				kind = IssueMissingChunk
 			} else if !errors.Is(err, cas.ErrCorruptedChunk) {
-				return issues, err
+				return issues, fmt.Errorf("read chunk %s for manifest %s: %w", chunkReference.CID, manifestCID, err)
 			}
 			manifestValue, chunkValue := manifestCID, chunkReference.CID
 			issues = append(issues, ScrubIssue{Kind: kind, ManifestCID: &manifestValue, ChunkCID: &chunkValue, Err: err})

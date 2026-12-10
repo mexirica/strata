@@ -208,36 +208,43 @@ func WriteJSONError(writer io.Writer, err error) error {
 	})
 }
 
-// NewIntegrityError attaches scrub diagnostics to err, preserving its category
-// when known. A nil err describes integrity findings with the corruption category.
+// NewIntegrityError attaches scrub diagnostics to an interrupted check, or
+// classifies findings from a completed check as corruption when err is nil.
 func NewIntegrityError(err error, issues []maintenance.ScrubIssue) error {
 	category := CategoryCorruption
 	if err == nil {
-		err = fmt.Errorf("scrub repository integrity check found %d issue(s)", len(issues))
+		err = fmt.Errorf("repository integrity check found %d issue(s)", len(issues))
 	} else {
-		classified, _ := classifyError(err)
-		if classified != CategoryUnknown {
-			category = classified
+		category, _ = classifyError(err)
+		if len(issues) == 0 {
+			return err
 		}
 	}
 	return &classifiedError{err: err, category: category, details: scrubIssueDetails(issues)}
 }
 
-func scrubIssueDetails(issues []maintenance.ScrubIssue) []map[string]any {
+type scrubFinding struct {
+	Kind        string `json:"kind"`
+	ManifestCID string `json:"manifest_cid,omitempty"`
+	ChunkCID    string `json:"chunk_cid,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+func scrubIssueDetails(issues []maintenance.ScrubIssue) []scrubFinding {
 	if len(issues) == 0 {
 		return nil
 	}
-	details := make([]map[string]any, 0, len(issues))
+	details := make([]scrubFinding, 0, len(issues))
 	for _, issue := range issues {
-		item := map[string]any{"kind": issue.Kind.String()}
+		item := scrubFinding{Kind: issue.Kind.String()}
 		if issue.ManifestCID != nil {
-			item["manifest_cid"] = issue.ManifestCID.String()
+			item.ManifestCID = issue.ManifestCID.String()
 		}
 		if issue.ChunkCID != nil {
-			item["chunk_cid"] = issue.ChunkCID.String()
+			item.ChunkCID = issue.ChunkCID.String()
 		}
 		if issue.Err != nil {
-			item["error"] = issue.Err.Error()
+			item.Error = issue.Err.Error()
 		}
 		details = append(details, item)
 	}
