@@ -27,6 +27,8 @@ const (
 	manifestFixedSize       = 34
 	manifestReferenceSize   = 42
 	manifestOverflowReserve = manifestFixedSize
+	defaultIngestionLimit   = 4
+	defaultMaintenanceLimit = 1
 )
 
 var (
@@ -54,11 +56,13 @@ func (e *RestoreIntegrityError) Unwrap() error {
 }
 
 type Config struct {
-	DataDir       string
-	HashAlgorithm cid.Algorithm
-	MaxFileSize   int64
-	MaxChunks     int
-	MaxNameBytes  int
+	DataDir                  string
+	HashAlgorithm            cid.Algorithm
+	MaxFileSize              int64
+	MaxChunks                int
+	MaxNameBytes             int
+	MaxConcurrentIngestions  int
+	MaxConcurrentMaintenance int
 }
 
 type InitConfig struct {
@@ -67,19 +71,31 @@ type InitConfig struct {
 }
 
 type Repository struct {
-	mu        sync.RWMutex
-	storage   *storage.Badger
-	files     *file.FileService
-	gc        *maintenance.GarbageCollector
-	scrubber  *maintenance.Scrubber
-	inspector *maintenance.Inspector
-	closeOnce sync.Once
-	closeErr  error
+	mu               sync.RWMutex
+	storage          *storage.Badger
+	files            *file.FileService
+	gc               *maintenance.GarbageCollector
+	scrubber         *maintenance.Scrubber
+	inspector        *maintenance.Inspector
+	ingestionSlots   chan struct{}
+	maintenanceSlots chan struct{}
+	statsMu          sync.Mutex
+	stats            InFlightCounters
+	closeOnce        sync.Once
+	closeErr         error
+}
+
+// InFlightCounters reports current repository operation gauges for observability.
+type InFlightCounters struct {
+	Ingestions     int
+	Maintenance    int
+	IngestionBytes int64
 }
 
 // Init creates metadata only in an empty repository, or checks compatibility
 // with existing metadata. Persisted chunking is immutable across repeated init.
 func Init(ctx context.Context, config InitConfig) (*Repository, error) {
+	config.Config = applyDefaults(config.Config)
 	if err := validateConfig(config.Config); err != nil {
 		return nil, err
 	}
@@ -98,6 +114,7 @@ func Init(ctx context.Context, config InitConfig) (*Repository, error) {
 // Open requires existing metadata and uses its chunking policy, not process
 // defaults. The returned Repository owns storage and must be closed by the caller.
 func Open(ctx context.Context, config Config) (*Repository, error) {
+	config = applyDefaults(config)
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
@@ -137,7 +154,11 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		return closeOnError(err)
 	}
 
-	repo := &Repository{storage: db}
+	repo := &Repository{
+		storage:          db,
+		ingestionSlots:   makeSlotPool(config.MaxConcurrentIngestions),
+		maintenanceSlots: makeSlotPool(config.MaxConcurrentMaintenance),
+	}
 	if err := repo.buildServices(contentHasher, config, storedMetadata); err != nil {
 		return closeOnError(err)
 	}
@@ -147,6 +168,7 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 // RestoreAndValidate loads a backup stream into config.DataDir, then reopens and
 // scrubs the restored repository before reporting success.
 func RestoreAndValidate(ctx context.Context, config Config, backup io.Reader) error {
+	config = applyDefaults(config)
 	if backup == nil {
 		return errors.New("backup reader is nil")
 	}
@@ -271,6 +293,9 @@ func validateConfig(config Config) error {
 	if !config.HashAlgorithm.IsValid() {
 		return fmt.Errorf("%w: unsupported hash algorithm", ErrInvalidConfig)
 	}
+	if config.MaxConcurrentIngestions <= 0 || config.MaxConcurrentMaintenance <= 0 {
+		return fmt.Errorf("%w: concurrency limits must be greater than zero", ErrInvalidConfig)
+	}
 	if config.MaxFileSize <= 0 || config.MaxChunks <= 0 || config.MaxNameBytes <= 0 {
 		return fmt.Errorf("%w: file, chunk count, and name limits must be greater than zero", ErrInvalidConfig)
 	}
@@ -282,6 +307,16 @@ func validateConfig(config Config) error {
 		return fmt.Errorf("%w: manifest size overflows int", ErrInvalidConfig)
 	}
 	return nil
+}
+
+func applyDefaults(config Config) Config {
+	if config.MaxConcurrentIngestions == 0 {
+		config.MaxConcurrentIngestions = defaultIngestionLimit
+	}
+	if config.MaxConcurrentMaintenance == 0 {
+		config.MaxConcurrentMaintenance = defaultMaintenanceLimit
+	}
+	return config
 }
 
 func validateWriteLimits(config Config, chunking metadata.Chunking) error {
@@ -298,10 +333,100 @@ func validateWriteLimits(config Config, chunking metadata.Chunking) error {
 	return nil
 }
 
+func makeSlotPool(limit int) chan struct{} {
+	slots := make(chan struct{}, limit)
+	for i := 0; i < limit; i++ {
+		slots <- struct{}{}
+	}
+	return slots
+}
+
+func acquireSlot(ctx context.Context, slots chan struct{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-slots:
+		return nil
+	}
+}
+
+func releaseSlot(slots chan struct{}) {
+	slots <- struct{}{}
+}
+
+func (r *Repository) beginIngestion() {
+	r.statsMu.Lock()
+	r.stats.Ingestions++
+	r.statsMu.Unlock()
+}
+
+func (r *Repository) endIngestion(readBytes int64) {
+	r.statsMu.Lock()
+	r.stats.Ingestions--
+	r.stats.IngestionBytes -= readBytes
+	r.statsMu.Unlock()
+}
+
+func (r *Repository) addIngestionBytes(n int) {
+	r.statsMu.Lock()
+	r.stats.IngestionBytes += int64(n)
+	r.statsMu.Unlock()
+}
+
+func (r *Repository) beginMaintenance() {
+	r.statsMu.Lock()
+	r.stats.Maintenance++
+	r.statsMu.Unlock()
+}
+
+func (r *Repository) endMaintenance() {
+	r.statsMu.Lock()
+	r.stats.Maintenance--
+	r.statsMu.Unlock()
+}
+
+func (r *Repository) acquireMaintenanceSlot(ctx context.Context) (func(), error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots); err != nil {
+		return nil, err
+	}
+	r.beginMaintenance()
+	return func() {
+		r.endMaintenance()
+		releaseSlot(r.maintenanceSlots)
+	}, nil
+}
+
+// InFlight reports current operation and byte gauges for observability.
+func (r *Repository) InFlight() InFlightCounters {
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	return r.stats
+}
+
 func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+	if err := acquireSlot(ctx, r.ingestionSlots); err != nil {
+		return cid.CID{}, err
+	}
+	defer releaseSlot(r.ingestionSlots)
+	r.beginIngestion()
+	var readBytes int64
+	defer func() {
+		r.endIngestion(readBytes)
+	}()
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.files.Store(ctx, name, reader)
+	countedReader := &countingReader{
+		reader: reader,
+		onRead: func(n int) {
+			readBytes += int64(n)
+			r.addIngestionBytes(n)
+		},
+	}
+	return r.files.Store(ctx, name, countedReader)
 }
 
 // Retrieve holds a shared repository lock until EOF, a terminal read error,
@@ -329,12 +454,22 @@ func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]fil
 }
 
 func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return maintenance.GCReport{}, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.gc.Run(ctx, dryRun)
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.scrubber.Run(ctx)
@@ -343,6 +478,11 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 // ScrubAllChunks streams findings under the exclusive scrub lock. The callback
 // runs while the lock is held and must not call repository operations.
 func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return maintenance.ScrubReport{}, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.scrubber.RunAllChunks(ctx, emit)
@@ -351,6 +491,11 @@ func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.S
 // ScrubManifest checks one manifest and its referenced chunks under the same
 // exclusive lock as Scrub.
 func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.scrubber.RunManifest(ctx, manifestCID)
@@ -358,6 +503,11 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 
 // Inspect holds an exclusive lock to report on a stable manifest and chunk set.
 func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return maintenance.InspectionReport{}, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.inspector.Inspect(ctx)
@@ -365,6 +515,11 @@ func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport,
 
 // Similarity holds an exclusive lock for consistent name resolution and comparison.
 func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.SimilarityReport, error) {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return maintenance.SimilarityReport{}, err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.inspector.Similarity(ctx, a, b)
@@ -373,6 +528,11 @@ func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.S
 // Backup uses an exclusive lock to provide one repository-wide temporal
 // snapshot across manifests, chunks, and metadata during stream export.
 func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
+	release, err := r.acquireMaintenanceSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.storage.Backup(ctx, writer)
@@ -392,6 +552,19 @@ type lockedReader struct {
 	unlock   func()
 	once     sync.Once
 	closeErr error
+}
+
+type countingReader struct {
+	reader io.Reader
+	onRead func(int)
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.onRead(n)
+	}
+	return n, err
 }
 
 func (r *lockedReader) Read(p []byte) (int, error) {

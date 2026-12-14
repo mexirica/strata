@@ -78,7 +78,15 @@ func TestFileService_StoreFailureRecovery(t *testing.T) {
 			for _, recovery := range []string{"collect then retry", "retry without cleanup"} {
 				t.Run(recovery, func(t *testing.T) {
 					path := filepath.Join(t.TempDir(), "db")
-					config := repository.Config{DataDir: path, HashAlgorithm: cid.AlgBlake3, MaxFileSize: 4096, MaxChunks: 64, MaxNameBytes: 128}
+					config := repository.Config{
+						DataDir:                  path,
+						HashAlgorithm:            cid.AlgBlake3,
+						MaxFileSize:              4096,
+						MaxChunks:                64,
+						MaxNameBytes:             128,
+						MaxConcurrentIngestions:  4,
+						MaxConcurrentMaintenance: 1,
+					}
 					node, err := repository.Init(ctx, repository.InitConfig{Config: config, Chunking: chunking})
 					if err != nil {
 						t.Fatal(err)

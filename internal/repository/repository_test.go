@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -24,11 +25,13 @@ import (
 
 func validConfig(dataDir string) repository.Config {
 	return repository.Config{
-		DataDir:       dataDir,
-		HashAlgorithm: cid.AlgBlake3,
-		MaxFileSize:   512,
-		MaxChunks:     8,
-		MaxNameBytes:  128,
+		DataDir:                  dataDir,
+		HashAlgorithm:            cid.AlgBlake3,
+		MaxFileSize:              512,
+		MaxChunks:                8,
+		MaxNameBytes:             128,
+		MaxConcurrentIngestions:  4,
+		MaxConcurrentMaintenance: 1,
 	}
 }
 
@@ -821,6 +824,272 @@ func TestRepository_GCConcurrentWithStoreRetrieveAndDelete(t *testing.T) {
 	}
 }
 
+func TestRepository_StoreConcurrencyRespectsConfiguredLimit(t *testing.T) {
+	config := validInitConfig(filepath.Join(t.TempDir(), "data"))
+	config.Config.MaxConcurrentIngestions = 2
+	n, err := repository.Init(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	releases := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	started := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	errs := make(chan error, 3)
+	for i := range 3 {
+		reader := &gatedReader{
+			started: started[i],
+			release: releases[i],
+			data:    bytes.Repeat([]byte{byte('a' + i)}, 128),
+		}
+		go func(index int) {
+			_, err := n.Store(context.Background(), fmt.Sprintf("file-%d.bin", index), reader)
+			errs <- err
+		}(i)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for startedCount(started) < 2 {
+		select {
+		case <-deadline:
+			t.Fatalf("expected 2 started ingestions, got %d", startedCount(started))
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := startedCount(started); got != 2 {
+		t.Fatalf("ingestion limit exceeded before release: started=%d want=2", got)
+	}
+
+	for _, release := range releases {
+		close(release)
+	}
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Fatalf("Store failed: %v", err)
+		}
+	}
+}
+
+func TestRepository_StoreWaitForSlotIsCancellable(t *testing.T) {
+	config := validInitConfig(filepath.Join(t.TempDir(), "data"))
+	config.Config.MaxConcurrentIngestions = 1
+	n, err := repository.Init(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "holding.bin", &gatedReader{
+			started: started,
+			release: release,
+			data:    bytes.Repeat([]byte("h"), 128),
+		})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first ingestion did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = n.Store(ctx, "canceled.bin", bytes.NewReader([]byte("canceled")))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Store while waiting for slot error = %v, want context deadline exceeded", err)
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("holding Store failed: %v", err)
+	}
+}
+
+func TestRepository_MaintenanceWaitForSlotIsCancellable(t *testing.T) {
+	config := validInitConfig(filepath.Join(t.TempDir(), "data"))
+	config.Config.MaxConcurrentMaintenance = 1
+	n, err := repository.Init(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	manifestCID, err := n.Store(context.Background(), "hold.bin", bytes.NewReader(bytes.Repeat([]byte("h"), 300)))
+	if err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	reader, _, err := n.Retrieve(context.Background(), manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve: %v", err)
+	}
+
+	firstMaintenanceDone := make(chan error, 1)
+	go func() {
+		_, err := n.RunGC(context.Background(), true)
+		firstMaintenanceDone <- err
+	}()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		if n.InFlight().Maintenance == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("first maintenance did not acquire slot: %+v", n.InFlight())
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = n.RunGC(ctx, true)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second maintenance error = %v, want context deadline exceeded", err)
+	}
+
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close retrieval reader: %v", err)
+	}
+	if err := <-firstMaintenanceDone; err != nil {
+		t.Fatalf("first maintenance failed: %v", err)
+	}
+}
+
+func TestRepository_MaintenanceNotStarvedByContinuousIngestion(t *testing.T) {
+	config := validInitConfig(filepath.Join(t.TempDir(), "data"))
+	config.Config.MaxConcurrentIngestions = 1
+	config.Config.MaxConcurrentMaintenance = 1
+	n, err := repository.Init(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "first.bin", &gatedReader{
+			started: started,
+			release: release,
+			data:    bytes.Repeat([]byte("f"), 128),
+		})
+		firstDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first ingestion did not start")
+	}
+
+	gcDone := make(chan error, 1)
+	go func() {
+		_, err := n.RunGC(context.Background(), true)
+		gcDone <- err
+	}()
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "second.bin", bytes.NewReader([]byte("second")))
+		secondDone <- err
+	}()
+
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first Store failed: %v", err)
+	}
+
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second ingestion completed before maintenance: %v", err)
+	case err := <-gcDone:
+		if err != nil {
+			t.Fatalf("RunGC failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("maintenance did not complete")
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second Store failed: %v", err)
+	}
+}
+
+func TestRepository_InFlightCounters(t *testing.T) {
+	config := validInitConfig(filepath.Join(t.TempDir(), "data"))
+	config.Config.MaxConcurrentIngestions = 1
+	n, err := repository.Init(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	reader, writer := io.Pipe()
+	storeDone := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "pipe.bin", reader)
+		storeDone <- err
+	}()
+
+	payload := bytes.Repeat([]byte("x"), 128)
+	if _, err := writer.Write(payload); err != nil {
+		t.Fatalf("pipe write: %v", err)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for {
+		counters := n.InFlight()
+		if counters.Ingestions == 1 && counters.IngestionBytes >= int64(len(payload)) {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("unexpected counters while ingesting: %+v", counters)
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	maintenanceDone := make(chan error, 1)
+	go func() {
+		_, err := n.RunGC(context.Background(), true)
+		maintenanceDone <- err
+	}()
+
+	deadline = time.After(2 * time.Second)
+	for {
+		if n.InFlight().Maintenance == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("maintenance counter did not increase: %+v", n.InFlight())
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatalf("pipe close: %v", err)
+	}
+	if err := <-storeDone; err != nil {
+		t.Fatalf("Store failed: %v", err)
+	}
+	if err := <-maintenanceDone; err != nil {
+		t.Fatalf("RunGC failed: %v", err)
+	}
+	if counters := n.InFlight(); counters != (repository.InFlightCounters{}) {
+		t.Fatalf("counters after completion = %+v, want zero", counters)
+	}
+}
+
 func TestRepositoryOpenSecondProcessFailsAsAlreadyInUse(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 	first, err := repository.Init(context.Background(), validInitConfig(dataDir))
@@ -862,4 +1131,39 @@ func TestRepositoryOpenHelperProcess(t *testing.T) {
 	}
 	_, _ = os.Stderr.WriteString(err.Error())
 	os.Exit(42)
+}
+
+type gatedReader struct {
+	startedOnce sync.Once
+	started     chan struct{}
+	release     chan struct{}
+	data        []byte
+}
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	r.startedOnce.Do(func() {
+		close(r.started)
+	})
+	<-r.release
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func startedCount(chans []chan struct{}) int {
+	count := 0
+	for _, ch := range chans {
+		select {
+		case <-ch:
+			count++
+		default:
+		}
+	}
+	return count
 }
