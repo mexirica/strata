@@ -67,6 +67,8 @@ func TestExitCodeClassification(t *testing.T) {
 		{name: "success", want: ExitSuccess},
 		{name: "invalid", err: ErrInvalidInput, want: ExitInvalidInput},
 		{name: "conflict", err: ErrConflict, want: ExitConflict},
+		{name: "repository already in use", err: fmt.Errorf("open: %w", repository.ErrAlreadyInUse), want: ExitConflict},
+		{name: "storage already in use", err: fmt.Errorf("open: %w", storage.ErrAlreadyInUse), want: ExitConflict},
 		{name: "corruption", err: errors.New("corruption"), want: ExitUnknown},
 		{name: "cancellation", err: context.Canceled, want: ExitCancellation},
 		{name: "chunk size", err: fmt.Errorf("read: %w", file.ErrChunkSizeMismatch), want: ExitCorruption},

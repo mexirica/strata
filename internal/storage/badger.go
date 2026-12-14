@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"syscall"
 
 	"github.com/dgraph-io/badger/v4"
@@ -247,14 +248,33 @@ func (b *Badger) translateError(err error) error {
 		return ErrClosed
 	case errors.Is(err, ErrNoSpace):
 		return err
+	case errors.Is(err, ErrAlreadyInUse):
+		return err
 	case errors.Is(err, syscall.ENOSPC):
 		if b.directory == "" {
 			return fmt.Errorf("%w: %w", ErrNoSpace, err)
 		}
 		return fmt.Errorf("%w in storage directory %q: %w", ErrNoSpace, b.directory, err)
+	case isDirectoryLockError(err):
+		if b.directory == "" {
+			return errors.Join(fmt.Errorf("%w", ErrAlreadyInUse), err)
+		}
+		return errors.Join(fmt.Errorf("%w: storage directory %q", ErrAlreadyInUse, b.directory), err)
 	default:
 		return err
 	}
+}
+
+func isDirectoryLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return true
+	}
+	message := err.Error()
+	return strings.Contains(message, "Cannot acquire directory lock") &&
+		strings.Contains(message, "Another process is using this Badger database")
 }
 
 type contextWriter struct {
