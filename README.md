@@ -396,6 +396,8 @@ hash_algorithm: blake3
 max_file_size: 10737418240
 max_chunks: 40960
 max_name_bytes: 4096
+max_concurrent_ingestions: 4
+max_concurrent_maintenance: 1
 ```
 
 | Setting | Default | Description |
@@ -405,6 +407,11 @@ max_name_bytes: 4096
 | `max_file_size` | `10737418240` | Maximum accepted size for a new file |
 | `max_chunks` | `40960` | Maximum chunks in a new file manifest |
 | `max_name_bytes` | `4096` | Maximum UTF-8 name length for a new manifest |
+| `max_concurrent_ingestions` | `4` | Maximum simultaneous `add` operations per process |
+| `max_concurrent_maintenance` | `1` | Maximum simultaneous maintenance operations per process |
+
+The concurrency defaults are intentionally conservative: they bound ingestion
+pressure while keeping one dedicated maintenance lane.
 
 Settings can be overridden with environment variables prefixed by `STRATA_`:
 
@@ -435,7 +442,7 @@ Configuration has four compatibility classes:
 | --- | --- | --- |
 | Immutable format | Repository and manifest format versions | Persisted and validated when opening |
 | Persisted write policy | Chunking algorithm and sizes | Selected by `init`; metadata is the source of truth |
-| Operational preference | Data directory and hash algorithm | May change between invocations; hash affects only new CIDs |
+| Operational preference | Data directory, hash algorithm, and concurrency limits | May change between invocations; hash affects only new CIDs |
 | Write safety limit | Maximum file size, chunk count, and name size | Applies to new writes and does not invalidate existing objects |
 
 ## Repository Maintenance

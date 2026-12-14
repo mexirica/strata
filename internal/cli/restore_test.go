@@ -37,11 +37,13 @@ func TestCLIRestore_BackupReopenAndRetrieve(t *testing.T) {
 		t.Fatalf("parse manifest: %v", err)
 	}
 	repo, err := repository.Open(context.Background(), repository.Config{
-		DataDir:       restoredDir,
-		HashAlgorithm: cid.AlgBlake3,
-		MaxFileSize:   10 * 1024 * 1024 * 1024,
-		MaxChunks:     40960,
-		MaxNameBytes:  4096,
+		DataDir:                  restoredDir,
+		HashAlgorithm:            cid.AlgBlake3,
+		MaxFileSize:              10 * 1024 * 1024 * 1024,
+		MaxChunks:                40960,
+		MaxNameBytes:             4096,
+		MaxConcurrentIngestions:  4,
+		MaxConcurrentMaintenance: 1,
 	})
 	if err != nil {
 		t.Fatalf("open restored repository: %v", err)
