@@ -648,6 +648,7 @@ func TestRepository_RetrievalTerminalStatesReleaseResources(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Retrieve: %v", err)
 		}
+		t.Cleanup(func() { _ = reader.Close() })
 
 		if _, err := io.ReadAll(reader); err != nil {
 			t.Fatalf("ReadAll: %v", err)
