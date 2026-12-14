@@ -156,9 +156,16 @@ The repository facade holds an exclusive repository lock for the complete pass.
 This prevents stores and deletes from changing the manifest set while scrub
 enumerates and inspects it. Each storage page remains a separate read snapshot.
 
-Scrub neither repairs nor quarantines data. It only follows manifest roots, so
-corrupt unreferenced chunks are outside its scope. Missing or corrupt chunks
-can also produce a reconstructed-size mismatch for the same manifest.
-Integrity findings do not stop traversal. Unrelated storage or cancellation
-errors stop it, returning all issues already collected, including those from
-the partially inspected manifest.
+Scrub neither repairs nor quarantines data. By default it only follows manifest
+roots. With `--all-chunks`, it also records references from verified manifests in
+a temporary disk-backed set and then enumerates and hash-verifies physical
+chunks. A chunk is reachable if any readable manifest references it, orphan if
+no manifest references it and all roots were readable, or unknown otherwise.
+Physical hash failures are counted once per chunk. Missing and bad-size
+references remain per-manifest findings; missing or corrupt chunks can also
+produce reconstructed-size mismatches. GC alone reclaims orphan chunks.
+
+Integrity findings do not stop traversal. Storage or cancellation errors stop
+the scan with partial diagnostics. All-chunks findings are streamed to temporary
+files by the CLI rather than kept in memory. Both temporary reachability and
+reporting state are cleaned up on success, failure, or cancellation.

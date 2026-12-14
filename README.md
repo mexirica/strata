@@ -165,6 +165,7 @@ strata gc
 | `strata gc` | Remove chunks that are not referenced by any manifest |
 | `strata gc --dry-run` | Report unreferenced chunks without deleting them |
 | `strata scrub [manifest-cid]` | Verify all manifests and their referenced chunks, or check a single manifest by CID |
+| `strata scrub --all-chunks` | Also verify unreferenced chunks and distinguish orphan damage from file damage |
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
 
@@ -215,18 +216,32 @@ manifest, metadata, or Badger formats.
 ### Integrity checks with scrub
 
 Run `strata scrub` for a full scan, or `strata scrub <manifest-cid>` to
-check only that manifest and the chunks it references. Unreferenced chunks are
-not checked. Scrub does not repair or delete data.
+check only that manifest and the chunks it references. To also verify physical
+chunks that are not referenced, run `strata scrub --all-chunks` without a
+manifest CID. Scrub does not repair or delete data; only `strata gc` removes
+orphans.
 
 In JSON mode a healthy check exits `0` and writes a `strata.v1` result to
 stdout with `data.issues: []` and, for a targeted check, `data.manifest_cid`.
 A completed check with findings exits `4`, leaves stdout empty, and writes a
 `strata.v1` error to stderr with `error.code: "corruption"` and an array in
-`error.details`. Each finding has a stable `kind`, `manifest_cid`, and a
-human-readable `error` describing the cause. Chunk-specific findings also have
-`chunk_cid`. An invalid CID exits `2`; a valid but absent target exits `6`, not
+`error.details` for default and targeted checks. Each finding has a stable
+`kind` and a human-readable `error` describing the cause. Manifest and chunk
+findings identify the affected objects with `manifest_cid` and/or `chunk_cid`.
+An invalid CID exits `2`; a valid but absent target exits `6`, not
 `4`. Other operational failures use the shared exit codes and may include
 findings from the incomplete scan in `error.details`.
+
+With `--all-chunks`, JSON puts `all_chunks: true`, `summary`, and an `issues`
+array under `data` on success or `error.details` on failure. The summary counts
+physical chunks and hash failures by reachability; missing chunks and size
+mismatches appear as per-manifest findings instead. Chunk findings include
+`reachability: "reachable"`, `"orphan"`, or `"unknown"`. If any manifest cannot be
+verified and decoded, chunks not reached from a readable manifest are `unknown`,
+not orphans. Orphan-only corruption exits `4` because stored bytes failed
+verification, but it does not indicate file loss. Scrub uses temporary disk
+space for reachability and detailed findings. Interrupt an all-chunks scan with
+Ctrl+C; cancellation returns a partial summary and does not publish a report file.
 
 Use `strata scrub <manifest-cid> --json --report scrub.json` to save the same
 JSON envelope to a new file. `--report` also works for full scans and without
@@ -240,7 +255,7 @@ stdout/stderr routing. A report write failure is an operational error.
 | `invalid_manifest` | Preserve the repository for diagnosis and recover the file from a trusted backup or original source. |
 | `unsupported_manifest_version` | Use a Strata release that supports the reported manifest version before treating the data as damaged. |
 | `missing_chunk` | Recover the affected file from a verified backup or original source; check fan-out with a full scrub. |
-| `corrupted_chunk` | Recover from a verified backup or original source and run a full scrub to identify other affected files. |
+| `corrupted_chunk` | For reachable damage, recover affected files from a verified backup or original source. For confirmed orphans, preview reclamation with `strata gc --dry-run`. Preserve chunks with unknown reachability for diagnosis. |
 | `chunk_size_mismatch` | Compare the file with a verified source or backup; the verified chunk length disagrees with its reference. |
 | `manifest_size_mismatch` | Address any related chunk findings first, then verify the file against a trusted source or backup. |
 

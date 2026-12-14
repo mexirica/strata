@@ -72,6 +72,120 @@ func TestCLI_ScrubProtocol(t *testing.T) {
 	}
 }
 
+func TestCLI_ScrubAllChunks(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", config, "init")
+	input := filepath.Join(dir, "input")
+	if err := os.WriteFile(input, []byte("file content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.TrimSpace(executeCommand(t, "--config", config, "add", input))
+	invalid := NewRootCommand()
+	invalid.SetArgs([]string{"--config", config, "scrub", "--all-chunks", manifest})
+	if err := invalid.Execute(); ExitCode(err) != ExitInvalidInput {
+		t.Fatalf("combined options should fail: %v", err)
+	}
+
+	healthy := executeCommand(t, "--config", config, "scrub", "--all-chunks", "--json")
+	var success struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Issues  []scrubFinding `json:"issues"`
+			Summary struct {
+				Reachable int `json:"reachable_chunks"`
+			} `json:"summary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(healthy), &success); err != nil || !success.OK || success.Data.Summary.Reachable != 1 ||
+		success.Data.Issues == nil || len(success.Data.Issues) != 0 {
+		t.Fatalf("unexpected healthy report: %q (%v)", healthy, err)
+	}
+
+	executeCommand(t, "--config", config, "remove", manifest)
+	db, err := storage.NewBadger(filepath.Join(dir, ".strata", "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	keys, _, listErr := db.ListKeysPage(ctx, []byte("chunk:"), nil, 2)
+	if listErr != nil || len(keys) != 1 {
+		_ = db.Close()
+		t.Fatalf("expected one orphan: %v, %v", keys, listErr)
+	}
+	putErr := db.Put(ctx, keys[0], []byte("tampered"))
+	if err := errors.Join(putErr, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got := executeCommand(t, "--config", config, "scrub"); got != "issues=0\n" {
+		t.Fatalf("default scrub reported an orphan: %q", got)
+	}
+
+	path := filepath.Join(dir, "scrub.json")
+	var stdout, stderr bytes.Buffer
+	cmd := NewRootCommand()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--config", config, "scrub", "--all-chunks", "--json", "--report", path})
+	if err := cmd.Execute(); ExitCode(err) != ExitCorruption || !IsJSONError(err) || stdout.Len() != 0 {
+		t.Fatalf("exit=%d, stdout=%q, err=%v", ExitCode(err), &stdout, err)
+	}
+	var envelope struct {
+		Schema string `json:"schema"`
+		OK     bool   `json:"ok"`
+		Error  struct {
+			Code    string `json:"code"`
+			Details struct {
+				AllChunks bool           `json:"all_chunks"`
+				Issues    []scrubFinding `json:"issues"`
+				Counts    struct {
+					Scanned         int `json:"chunks_scanned"`
+					OrphanDamage    int `json:"orphan_damage"`
+					ReachableDamage int `json:"reachable_damage"`
+				} `json:"summary"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
+		t.Fatalf("invalid JSON %q: %v", &stderr, err)
+	}
+	details := envelope.Error.Details
+	if envelope.Schema != "strata.v1" || envelope.OK || envelope.Error.Code != "corruption" || !details.AllChunks ||
+		details.Counts.Scanned != 1 || details.Counts.OrphanDamage != 1 || details.Counts.ReachableDamage != 0 ||
+		len(details.Issues) != 1 || details.Issues[0].Kind != "corrupted_chunk" || details.Issues[0].Reachability != "orphan" ||
+		details.Issues[0].ManifestCID != "" || details.Issues[0].ChunkCID == "" {
+		t.Fatalf("unexpected orphan damage report: %s", &stderr)
+	}
+	if saved, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, stderr.Bytes()) {
+		t.Fatalf("saved report differs from stderr: %q, %v", saved, err)
+	}
+	if got := executeCommand(t, "--config", config, "gc", "--dry-run"); !strings.Contains(got, "scanned=1 deleted=1") {
+		t.Fatalf("orphan should remain eligible for GC: %q", got)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd = newRootCommand(&application{closeRepositoryFunc: func(repo *repository.Repository) error {
+		cancel()
+		return repo.Close()
+	}})
+	stdout.Reset()
+	stderr.Reset()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	canceledPath := filepath.Join(dir, "canceled.json")
+	cmd.SetArgs([]string{"--config", config, "scrub", "--all-chunks", "--json", "--report", canceledPath})
+	if err := cmd.ExecuteContext(canceled); ExitCode(err) != ExitCancellation || stdout.Len() != 0 {
+		t.Fatalf("canceled exit=%d, stdout=%q, err=%v", ExitCode(err), &stdout, err)
+	}
+	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil || envelope.Error.Code != "cancellation" || len(envelope.Error.Details.Issues) != 1 {
+		t.Fatalf("unexpected cancellation report: %s (%v)", &stderr, err)
+	}
+	if _, err := os.Stat(canceledPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled report should not exist: %v", err)
+	}
+}
+
 func TestCLI_ScrubTargetAndReport(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "strata.yaml")
