@@ -1159,6 +1159,88 @@ func TestRepository_ShutdownIdleAndRepeatedClose(t *testing.T) {
 	}
 }
 
+func TestRepository_ClosedRepositoryReturnsErrClosedForSlotLimitedOperations(t *testing.T) {
+	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	operations := []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "Store",
+			call: func() error {
+				_, err := n.Store(context.Background(), "closed.bin", bytes.NewReader([]byte("x")))
+				return err
+			},
+		},
+		{
+			name: "RunGC",
+			call: func() error {
+				_, err := n.RunGC(context.Background(), true)
+				return err
+			},
+		},
+		{
+			name: "Scrub",
+			call: func() error {
+				_, err := n.Scrub(context.Background())
+				return err
+			},
+		},
+		{
+			name: "ScrubAllChunks",
+			call: func() error {
+				_, err := n.ScrubAllChunks(context.Background(), func(maintenance.ScrubIssue) error { return nil })
+				return err
+			},
+		},
+		{
+			name: "ScrubManifest",
+			call: func() error {
+				_, err := n.ScrubManifest(context.Background(), cid.CID{})
+				return err
+			},
+		},
+		{
+			name: "Inspect",
+			call: func() error {
+				_, err := n.Inspect(context.Background())
+				return err
+			},
+		},
+		{
+			name: "Similarity",
+			call: func() error {
+				_, err := n.Similarity(context.Background(), "a", "b")
+				return err
+			},
+		},
+		{
+			name: "Backup",
+			call: func() error {
+				return n.Backup(context.Background(), &bytes.Buffer{})
+			},
+		},
+	}
+
+	const attempts = 16
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			for i := 0; i < attempts; i++ {
+				if err := operation.call(); !errors.Is(err, repository.ErrClosed) {
+					t.Fatalf("attempt %d: error = %v, want repository.ErrClosed", i+1, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRepository_ShutdownRejectsNewOperations(t *testing.T) {
 	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
 	if err != nil {
