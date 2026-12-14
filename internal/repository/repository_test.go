@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -818,4 +819,47 @@ func TestRepository_GCConcurrentWithStoreRetrieveAndDelete(t *testing.T) {
 	if err != nil || len(issues) != 0 {
 		t.Fatalf("post-concurrency scrub returned issues=%+v err=%v", issues, err)
 	}
+}
+
+func TestRepositoryOpenSecondProcessFailsAsAlreadyInUse(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	first, err := repository.Init(context.Background(), validInitConfig(dataDir))
+	if err != nil {
+		t.Fatalf("first Init: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRepositoryOpenHelperProcess$")
+	cmd.Env = append(os.Environ(),
+		"STRATA_TEST_OPEN_HELPER=1",
+		"STRATA_TEST_OPEN_DIR="+dataDir,
+	)
+	output, err := cmd.CombinedOutput()
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 42 {
+		t.Fatalf("second process returned err=%v output=%q, want exit 42", err, output)
+	}
+
+	message := string(output)
+	for _, detail := range []string{"repository is already in use", dataDir, "stop the other process and retry"} {
+		if !strings.Contains(message, detail) {
+			t.Fatalf("second-process error %q does not contain %q", message, detail)
+		}
+	}
+	if !strings.Contains(message, "Badger database") || !strings.Contains(message, "Cannot acquire directory lock") {
+		t.Fatalf("second-process error lost original Badger diagnostic: %q", message)
+	}
+}
+
+func TestRepositoryOpenHelperProcess(t *testing.T) {
+	if os.Getenv("STRATA_TEST_OPEN_HELPER") != "1" {
+		return
+	}
+	dataDir := os.Getenv("STRATA_TEST_OPEN_DIR")
+	_, err := repository.Open(context.Background(), validConfig(dataDir))
+	if err == nil {
+		t.Fatal("second repository process unexpectedly opened")
+	}
+	_, _ = os.Stderr.WriteString(err.Error())
+	os.Exit(42)
 }

@@ -131,6 +131,8 @@ func classifyErrorDetails(err error, includeDetails bool) (ErrorCategory, any) {
 		return CategoryInvalidInput, nil
 	}
 	if errors.Is(err, ErrConflict) ||
+		errors.Is(err, repository.ErrAlreadyInUse) ||
+		errors.Is(err, storage.ErrAlreadyInUse) ||
 		errors.Is(err, maintenance.ErrAmbiguousObject) ||
 		errors.Is(err, storage.ErrContentMismatch) ||
 		errors.Is(err, metadata.ErrIncompatibleRepository) ||

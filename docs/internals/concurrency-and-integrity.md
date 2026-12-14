@@ -124,6 +124,12 @@ own directory lock, and the supported operational model is one Strata process
 per repository. There is no cross-process operation protocol or distributed
 lease.
 
+If a second process opens the same data directory, Strata detects Badger's
+directory-lock failure and reports `repository is already in use`. The diagnostic
+includes the affected directory and directs the operator to stop the other process
+and retry. It does not remove the Badger `LOCK`/PID file or replace Badger's
+exclusion mechanism.
+
 ## Configuration Validation
 
 [`repository.Init` and `repository.Open`](../../internal/repository/repository.go)
