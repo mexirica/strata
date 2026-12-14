@@ -149,6 +149,113 @@ func TestGarbageCollector_PreservesSharedChunksAndRemovesOrphans(t *testing.T) {
 	}
 }
 
+func TestScrubber_AllChunks(t *testing.T) {
+	for _, unreadableRoot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreadable_root=%t", unreadableRoot), func(t *testing.T) {
+			tempRoot := t.TempDir()
+			t.Setenv("TMPDIR", tempRoot)
+			chunks, manifests, raw := setupMaintenance(t)
+			ctx := context.Background()
+			put := func(data string) cid.CID {
+				t.Helper()
+				value, err := chunks.Put(ctx, []byte(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			live, damaged, orphan, damagedOrphan := put("live"), put("dead"), put("free"), put("torn")
+			missing := hasher.NewBlake3Hasher().Hash([]byte("gone"))
+			for _, name := range []string{"first", "second"} {
+				if _, err := manifests.Put(ctx, file.FileManifest{Version: file.CurrentVersion, Name: name, Size: 12,
+					Chunks: []file.ChunkReference{{CID: live, Size: 4}, {CID: damaged, Size: 4}, {CID: missing, Size: 4}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, value := range []cid.CID{damaged, damagedOrphan} {
+				if err := raw.Put(ctx, append([]byte("chunk:"), value.Bytes()...), []byte("tampered")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			classification := "orphan"
+			want := maintenance.ScrubReport{ManifestsScanned: 2, ChunksScanned: 4, ReachableChunks: 2, ReachableDamage: 1,
+				OrphanChunks: 2, OrphanDamage: 1, Issues: 7, ReachabilityComplete: true}
+			if unreadableRoot {
+				root, err := manifests.Put(ctx, file.FileManifest{Version: file.CurrentVersion, Name: "lost root", Size: 4,
+					Chunks: []file.ChunkReference{{CID: damagedOrphan, Size: 4}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := raw.Put(ctx, append([]byte("manifest:"), root.Bytes()...), []byte("tampered")); err != nil {
+					t.Fatal(err)
+				}
+				classification = "unknown"
+				want.ManifestsScanned++
+				want.Issues++
+				want.OrphanChunks, want.OrphanDamage = 0, 0
+				want.UnknownChunks, want.UnknownDamage = 2, 1
+				want.ReachabilityComplete = false
+			}
+
+			scrubber, err := maintenance.NewScrubber(chunks, manifests, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var missingFindings, damagedFindings, otherDamage int
+			got, err := scrubber.RunAllChunks(ctx, func(issue maintenance.ScrubIssue) error {
+				if issue.ChunkCID == nil {
+					return nil
+				}
+				switch *issue.ChunkCID {
+				case missing:
+					if issue.Kind != maintenance.IssueMissingChunk || issue.Reachability != "reachable" || issue.ManifestCID == nil {
+						t.Errorf("unexpected missing finding: %v", issue)
+					}
+					missingFindings++
+				case damaged:
+					if issue.Kind != maintenance.IssueCorruptedChunk || issue.Reachability != "reachable" || issue.ManifestCID == nil {
+						t.Errorf("unexpected live damage finding: %v", issue)
+					}
+					damagedFindings++
+				case damagedOrphan:
+					if issue.Kind != maintenance.IssueCorruptedChunk || string(issue.Reachability) != classification || issue.ManifestCID != nil {
+						t.Errorf("unexpected non-live damage finding: %v", issue)
+					}
+					otherDamage++
+				default:
+					t.Errorf("unexpected chunk finding: %v", issue)
+				}
+				return nil
+			})
+			if err != nil || got != want || missingFindings != 2 || damagedFindings != 2 || otherDamage != 1 {
+				t.Fatalf("report=%+v want=%+v; findings (missing, live damage, other damage)=(%d, %d, %d); err=%v",
+					got, want, missingFindings, damagedFindings, otherDamage, err)
+			}
+			for value, want := range map[cid.CID]string{live: "live", damaged: "tampered", orphan: "free", damagedOrphan: "tampered"} {
+				if data, err := raw.Get(ctx, append([]byte("chunk:"), value.Bytes()...)); err != nil || string(data) != want {
+					t.Errorf("chunk %s changed: %q, %v", value, data, err)
+				}
+			}
+
+			canceled, cancel := context.WithCancel(ctx)
+			defer cancel()
+			partial, err := scrubber.RunAllChunks(canceled, func(maintenance.ScrubIssue) error {
+				cancel()
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) || partial.Issues != 1 || partial.ReachabilityComplete {
+				t.Fatalf("canceled report=%+v, err=%v", partial, err)
+			}
+			if entries, err := os.ReadDir(tempRoot); err != nil || len(entries) != 0 {
+				t.Fatalf("temporary set not cleaned up: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestScrubber_ReportsCorruptAndMissingChunks(t *testing.T) {
 	casStore, manifests, raw := setupMaintenance(t)
 	ctx := context.Background()
