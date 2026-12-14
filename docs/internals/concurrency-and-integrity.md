@@ -146,7 +146,7 @@ Checks include:
 - a target size that is not a power of two;
 - a maximum chunk size above 64 MiB;
 - nonpositive file, chunk-count, or name limits;
-- nonpositive concurrent ingestion or maintenance limits;
+- negative concurrent ingestion or maintenance limits (zero selects the default);
 - counts or name lengths that cannot fit their manifest fields;
 - manifest allocations that cannot fit an `int`;
 - a maximum file size greater than `maxChunks * minChunkSize`.

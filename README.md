@@ -412,6 +412,7 @@ max_concurrent_maintenance: 1
 
 The concurrency defaults are intentionally conservative: they bound ingestion
 pressure while keeping one dedicated maintenance lane.
+Setting either concurrency value to `0` selects its default.
 
 Settings can be overridden with environment variables prefixed by `STRATA_`:
 

@@ -407,6 +407,9 @@ func (r *Repository) InFlight() InFlightCounters {
 }
 
 func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+	if reader == nil {
+		return cid.CID{}, file.ErrNilReader
+	}
 	if err := acquireSlot(ctx, r.ingestionSlots); err != nil {
 		return cid.CID{}, err
 	}
