@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mexirica/strata/internal/cli"
 )
@@ -34,6 +39,130 @@ func TestMain_JSONInvalidInput(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), `"schema":"strata.v1"`) || !strings.Contains(stderr.String(), `"code":"invalid_input"`) {
 		t.Fatalf("JSON invalid-input stderr = %q", stderr.String())
+	}
+}
+
+func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signal termination semantics differ on Windows")
+	}
+	if os.Getenv("STRATA_TEST_DOUBLE_INTERRUPT") == "1" {
+		os.Args = []string{
+			"strata",
+			"--config", os.Getenv("STRATA_TEST_DOUBLE_INTERRUPT_CONFIG"),
+			"restore",
+			os.Getenv("STRATA_TEST_DOUBLE_INTERRUPT_BACKUP"),
+			os.Getenv("STRATA_TEST_DOUBLE_INTERRUPT_DEST"),
+		}
+		main()
+		return
+	}
+
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "strata.yaml")
+	runRootCommand(t, "--config", configPath, "init")
+	backupBase := filepath.Join(directory, "snapshot")
+	runRootCommand(t, "--config", configPath, "backup", backupBase)
+	backupPath := backupBase + ".backup.strata"
+	restoreDir := filepath.Join(directory, "restore")
+	if err := os.MkdirAll(restoreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoreDir, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	child := exec.Command(os.Args[0], "-test.run=^TestMain_SecondInterruptTerminatesRestorePrompt$")
+	child.Env = append(os.Environ(),
+		"STRATA_TEST_DOUBLE_INTERRUPT=1",
+		"STRATA_TEST_DOUBLE_INTERRUPT_CONFIG="+configPath,
+		"STRATA_TEST_DOUBLE_INTERRUPT_BACKUP="+backupPath,
+		"STRATA_TEST_DOUBLE_INTERRUPT_DEST="+restoreDir,
+	)
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	defer stdin.Close()
+	stdoutPipe, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	stderrPipe, err := child.StderrPipe()
+	if err != nil {
+		t.Fatalf("StderrPipe: %v", err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+	})
+
+	var stdout, stderr bytes.Buffer
+	var stdoutMu, stderrMu sync.Mutex
+	readStream := func(reader io.Reader, dst *bytes.Buffer, mu *sync.Mutex, promptCh chan<- struct{}) {
+		scanner := bufio.NewReader(reader)
+		for {
+			b, err := scanner.ReadByte()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			dst.WriteByte(b)
+			if promptCh != nil && strings.Contains(dst.String(), "Restore destination is non-empty. Replace it? [y/N] ") {
+				select {
+				case promptCh <- struct{}{}:
+				default:
+				}
+				promptCh = nil
+			}
+			mu.Unlock()
+		}
+	}
+
+	promptSeen := make(chan struct{}, 1)
+	go readStream(stdoutPipe, &stdout, &stdoutMu, nil)
+	go readStream(stderrPipe, &stderr, &stderrMu, promptSeen)
+
+	select {
+	case <-promptSeen:
+	case <-time.After(5 * time.Second):
+		stderrMu.Lock()
+		currentStderr := stderr.String()
+		stderrMu.Unlock()
+		t.Fatalf("restore prompt not observed before timeout; stderr=%q", currentStderr)
+	}
+
+	if err := child.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("first interrupt: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := child.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("second interrupt: %v", err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- child.Wait()
+	}()
+
+	select {
+	case err := <-waitDone:
+		if err == nil {
+			t.Fatal("child exited successfully, want interrupt termination")
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("child wait error = %v, want *exec.ExitError", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = child.Process.Kill()
+		stderrMu.Lock()
+		currentStderr := stderr.String()
+		stderrMu.Unlock()
+		t.Fatalf("child remained stuck after second interrupt; stderr=%q", currentStderr)
 	}
 }
 
@@ -83,5 +212,17 @@ func TestMain_NoSpaceExit(t *testing.T) {
 	command.SetOut(&output)
 	if err := command.Execute(); err != nil || output.String() != "issues=0\n" {
 		t.Fatalf("reopen after output failure: %q, %v", output.String(), err)
+	}
+}
+
+func runRootCommand(t *testing.T, args ...string) {
+	t.Helper()
+	command := cli.NewRootCommand()
+	command.SetArgs(args)
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetErr(&output)
+	if err := command.Execute(); err != nil {
+		t.Fatalf("strata %s: %v\noutput: %s", strings.Join(args, " "), err, output.String())
 	}
 }

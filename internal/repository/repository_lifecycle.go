@@ -45,6 +45,15 @@ func (r *Repository) endOperation() {
 	r.lifecycleMu.Unlock()
 }
 
+func (r *Repository) shutdownAdmissionError() error {
+	r.lifecycleMu.Lock()
+	defer r.lifecycleMu.Unlock()
+	if r.state == stateClosed {
+		return ErrClosed
+	}
+	return ErrShuttingDown
+}
+
 func (r *Repository) startShutdownLocked() {
 	if r.state != stateAccepting {
 		return
