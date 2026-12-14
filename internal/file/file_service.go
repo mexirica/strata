@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/mexirica/strata/internal/content/cas"
@@ -128,13 +129,20 @@ func (s *FileService) Retrieve(
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	reader := &retrievalReader{
+		PipeReader: pr,
+		cancel:     cancel,
+		done:       done,
+	}
 
 	go func() {
-		defer cancel()
+		defer close(done)
+		defer reader.cancelProducer()
 		_ = pw.CloseWithError(s.writeChunks(streamCtx, pw, manifest))
 	}()
 
-	return &retrievalReader{PipeReader: pr, cancel: cancel}, &manifest, nil
+	return reader, &manifest, nil
 }
 
 // writeChunks emits only verified chunks whose individual and cumulative sizes
@@ -188,10 +196,30 @@ func (s *FileService) List(ctx context.Context, after *cid.CID, limit int) ([]St
 
 type retrievalReader struct {
 	*io.PipeReader
-	cancel context.CancelFunc
+	cancel     context.CancelFunc
+	cancelOnce sync.Once
+	closeOnce  sync.Once
+	closeErr   error
+	done       chan struct{}
+}
+
+func (r *retrievalReader) Read(p []byte) (int, error) {
+	n, err := r.PipeReader.Read(p)
+	if err != nil {
+		_ = r.Close()
+	}
+	return n, err
 }
 
 func (r *retrievalReader) Close() error {
-	r.cancel()
-	return r.PipeReader.Close()
+	r.closeOnce.Do(func() {
+		r.cancelProducer()
+		r.closeErr = r.PipeReader.Close()
+		<-r.done
+	})
+	return r.closeErr
+}
+
+func (r *retrievalReader) cancelProducer() {
+	r.cancelOnce.Do(r.cancel)
 }

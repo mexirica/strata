@@ -78,7 +78,9 @@ sequenceDiagram
         FileService->>FileService: check reference length and total bound
         FileService-->>Caller: stream bytes through io.Pipe
     end
-    Caller->>Repository: Close reader
+    Caller->>Repository: Read EOF or terminal error
+    Repository->>Repository: cancel producer and release lock
+    Caller->>Repository: Close reader early
     Repository->>Repository: cancel producer and release lock
 ```
 
@@ -87,8 +89,9 @@ emitting any of that chunk, then rejects totals exceeding the declared file size
 and requires the final reconstructed size to match exactly. Errors may therefore
 surface while the caller reads, not only when `Retrieve` returns.
 
-The returned reader must be closed even after EOF or when the caller stops early.
-Closing cancels the producer goroutine and releases the repository lock exactly once.
+The returned reader releases its repository lock and cancels the producer on EOF
+or a terminal read error. Callers must still close it when stopping before EOF;
+closing is idempotent and also cancels and releases resources exactly once.
 
 ## List
 

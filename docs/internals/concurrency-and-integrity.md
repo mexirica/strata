@@ -25,8 +25,10 @@ reachability for the complete scan and prevents stores or deletes from changing
 the inspected set.
 
 `Close` is idempotent through `sync.Once`, but it waits for active operations.
-A retrieval reader must be closed even after EOF. A reader that is never closed
-can block both garbage collection and shutdown indefinitely.
+A retrieval reader releases automatically at EOF or a terminal read or context
+error. Callers must still close it when stopping early; repeated `Close` calls
+are safe. A reader that is abandoned before EOF can block garbage collection
+and shutdown indefinitely.
 
 ## Atomicity Boundaries
 
