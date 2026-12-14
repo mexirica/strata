@@ -1,13 +1,13 @@
 Package: strata
-Version: 0.1.0
+Version: 0.2.0
 Architecture: amd64
 Maintainer: mexirica <mexirica@users.noreply.github.com>
-Installed-Size: 12832
-Filename: pool/main/strata_0.1.0_linux_amd64.deb
-Size: 5224036
-MD5sum: 907e83b1243f251c96923d4bd073aa28
-SHA1: 1556529f59686e0dfef8be100a18c777c261a80a
-SHA256: 97aa09cedb77efeffa3f43086cd8b9ef35a0f80a0c5b49c89bc93ff3e883ef99
+Installed-Size: 10420
+Filename: pool/main/strata_0.2.0_linux_amd64.deb
+Size: 4371184
+MD5sum: 4ca3590eca68367395b91a4ba37ae52a
+SHA1: b7aee2da11acedb1c8aa967c37248f23db4c3398
+SHA256: 4bd0abd2b8adef9cec65e05f27bdaf69df698ec611049b2c4855776b9a132e9a
 Priority: optional
 Homepage: https://github.com/mexirica/strata
 Description: Local content-addressed file storage.
