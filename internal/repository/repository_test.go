@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mexirica/strata/internal/content/chunker"
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/file"
 	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
@@ -834,6 +836,11 @@ func TestRepository_StoreConcurrencyRespectsConfiguredLimit(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 
 	releases := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	t.Cleanup(func() {
+		for _, release := range releases {
+			closeSignal(release)
+		}
+	})
 	started := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	errs := make(chan error, 3)
 	for i := range 3 {
@@ -863,12 +870,25 @@ func TestRepository_StoreConcurrencyRespectsConfiguredLimit(t *testing.T) {
 	}
 
 	for _, release := range releases {
-		close(release)
+		closeSignal(release)
 	}
 	for range 3 {
 		if err := <-errs; err != nil {
 			t.Fatalf("Store failed: %v", err)
 		}
+	}
+}
+
+func TestRepository_StoreRejectsNilReader(t *testing.T) {
+	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	_, err = n.Store(context.Background(), "nil.bin", nil)
+	if !errors.Is(err, file.ErrNilReader) {
+		t.Fatalf("Store nil reader error = %v, want file.ErrNilReader", err)
 	}
 }
 
@@ -882,6 +902,7 @@ func TestRepository_StoreWaitForSlotIsCancellable(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 
 	release := make(chan struct{})
+	t.Cleanup(func() { closeSignal(release) })
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -905,7 +926,7 @@ func TestRepository_StoreWaitForSlotIsCancellable(t *testing.T) {
 		t.Fatalf("Store while waiting for slot error = %v, want context deadline exceeded", err)
 	}
 
-	close(release)
+	closeSignal(release)
 	if err := <-done; err != nil {
 		t.Fatalf("holding Store failed: %v", err)
 	}
@@ -928,6 +949,11 @@ func TestRepository_MaintenanceWaitForSlotIsCancellable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Retrieve: %v", err)
 	}
+	t.Cleanup(func() {
+		if reader != nil {
+			_ = reader.Close()
+		}
+	})
 
 	firstMaintenanceDone := make(chan error, 1)
 	go func() {
@@ -973,52 +999,42 @@ func TestRepository_MaintenanceNotStarvedByContinuousIngestion(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = n.Close() })
 
-	release := make(chan struct{})
-	started := make(chan struct{})
-	firstDone := make(chan error, 1)
-	go func() {
-		_, err := n.Store(context.Background(), "first.bin", &gatedReader{
-			started: started,
-			release: release,
-			data:    bytes.Repeat([]byte("f"), 128),
-		})
-		firstDone <- err
-	}()
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first ingestion did not start")
+	ingestCtx, cancelIngest := context.WithCancel(context.Background())
+	t.Cleanup(cancelIngest)
+	workerErrs := make(chan error, 3)
+	var workers sync.WaitGroup
+	for worker := 0; worker < 3; worker++ {
+		workerID := worker
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-ingestCtx.Done():
+					return
+				default:
+				}
+				name := "continuous-" + strconv.Itoa(workerID) + "-" + strconv.Itoa(i) + ".bin"
+				_, err := n.Store(ingestCtx, name, bytes.NewReader(bytes.Repeat([]byte("x"), 256)))
+				if err != nil && !errors.Is(err, context.Canceled) {
+					workerErrs <- err
+					return
+				}
+			}
+		}()
 	}
 
-	gcDone := make(chan error, 1)
-	go func() {
-		_, err := n.RunGC(context.Background(), true)
-		gcDone <- err
-	}()
-
-	secondDone := make(chan error, 1)
-	go func() {
-		_, err := n.Store(context.Background(), "second.bin", bytes.NewReader([]byte("second")))
-		secondDone <- err
-	}()
-
-	close(release)
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first Store failed: %v", err)
+	time.Sleep(100 * time.Millisecond)
+	gcCtx, cancelGC := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelGC()
+	if _, err := n.RunGC(gcCtx, true); err != nil {
+		t.Fatalf("RunGC under continuous ingestion failed: %v", err)
 	}
-
-	select {
-	case err := <-secondDone:
-		t.Fatalf("second ingestion completed before maintenance: %v", err)
-	case err := <-gcDone:
-		if err != nil {
-			t.Fatalf("RunGC failed: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("maintenance did not complete")
-	}
-	if err := <-secondDone; err != nil {
-		t.Fatalf("second Store failed: %v", err)
+	cancelIngest()
+	workers.Wait()
+	close(workerErrs)
+	for err := range workerErrs {
+		t.Fatalf("continuous ingestion worker failed: %v", err)
 	}
 }
 
@@ -1032,6 +1048,10 @@ func TestRepository_InFlightCounters(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 
 	reader, writer := io.Pipe()
+	t.Cleanup(func() {
+		_ = writer.Close()
+		_ = reader.Close()
+	})
 	storeDone := make(chan error, 1)
 	go func() {
 		_, err := n.Store(context.Background(), "pipe.bin", reader)
@@ -1166,4 +1186,11 @@ func startedCount(chans []chan struct{}) int {
 		}
 	}
 	return count
+}
+
+func closeSignal(ch chan struct{}) {
+	defer func() {
+		_ = recover()
+	}()
+	close(ch)
 }
