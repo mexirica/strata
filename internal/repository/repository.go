@@ -69,6 +69,7 @@ type Repository struct {
 	files     *file.FileService
 	gc        *maintenance.GarbageCollector
 	scrubber  *maintenance.Scrubber
+	inspector *maintenance.Inspector
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -129,12 +130,11 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 		return closeOnError(err)
 	}
 
-	files, gc, scrubber, err := buildServices(db, contentHasher, config, storedMetadata)
-	if err != nil {
+	repo := &Repository{storage: db}
+	if err := repo.buildServices(contentHasher, config, storedMetadata); err != nil {
 		return closeOnError(err)
 	}
-
-	return &Repository{storage: db, files: files, gc: gc, scrubber: scrubber}, nil
+	return repo, nil
 }
 
 // RestoreAndValidate loads a backup stream into config.DataDir, then reopens and
@@ -189,12 +189,7 @@ func RestoreAndValidate(ctx context.Context, config Config, backup io.Reader) er
 	return nil
 }
 
-func buildServices(
-	db *storage.Badger,
-	contentHasher hasher.Hasher,
-	config Config,
-	storedMetadata metadata.Metadata,
-) (*file.FileService, *maintenance.GarbageCollector, *maintenance.Scrubber, error) {
+func (r *Repository) buildServices(contentHasher hasher.Hasher, config Config, storedMetadata metadata.Metadata) error {
 	fileChunker, err := chunker.NewCDC(chunker.Config{
 		Algorithm:  storedMetadata.Chunking.Algorithm,
 		MinSize:    storedMetadata.Chunking.MinSize,
@@ -202,40 +197,40 @@ func buildServices(
 		MaxSize:    storedMetadata.Chunking.MaxSize,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create chunker from repository metadata: %w", err)
+		return fmt.Errorf("create chunker from repository metadata: %w", err)
 	}
-	casStore, err := cas.NewCAS(db, contentHasher, cas.Config{MaxObjectSize: int64(storedMetadata.Chunking.MaxSize)})
+	casStore, err := cas.NewCAS(r.storage, contentHasher, cas.Config{MaxObjectSize: int64(storedMetadata.Chunking.MaxSize)})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create CAS: %w", err)
+		return fmt.Errorf("create CAS: %w", err)
 	}
 	maxManifestSize := manifestFixedSize + config.MaxNameBytes + manifestReferenceSize*config.MaxChunks
-	manifestStore, err := file.NewManifestStore(db, contentHasher, file.ManifestConfig{
+	manifestStore, err := file.NewManifestStore(r.storage, contentHasher, file.ManifestConfig{
 		MaxManifestSize: maxManifestSize,
 		MaxNameBytes:    config.MaxNameBytes,
 		MaxChunks:       config.MaxChunks,
 		MaxPageSize:     maintenancePageSize,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create manifest store: %w", err)
+		return fmt.Errorf("create manifest store: %w", err)
 	}
-	files, err := file.NewFileService(fileChunker, casStore, manifestStore, file.Config{
+	r.files, err = file.NewFileService(fileChunker, casStore, manifestStore, file.Config{
 		MaxFileSize:  config.MaxFileSize,
 		MaxChunks:    config.MaxChunks,
 		MaxNameBytes: config.MaxNameBytes,
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create file service: %w", err)
+		return fmt.Errorf("create file service: %w", err)
 	}
-	gc, err := maintenance.NewGarbageCollector(casStore, manifestStore, maintenancePageSize)
+	r.gc, err = maintenance.NewGarbageCollector(casStore, manifestStore, maintenancePageSize)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create garbage collector: %w", err)
+		return fmt.Errorf("create garbage collector: %w", err)
 	}
-	scrubber, err := maintenance.NewScrubber(casStore, manifestStore, maintenancePageSize)
+	r.scrubber, err = maintenance.NewScrubber(casStore, manifestStore, maintenancePageSize)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create scrubber: %w", err)
+		return fmt.Errorf("create scrubber: %w", err)
 	}
-
-	return files, gc, scrubber, nil
+	r.inspector = maintenance.NewInspector(casStore, manifestStore, maintenancePageSize)
+	return nil
 }
 
 // loadMetadata validates write limits before creating new metadata. For an
@@ -349,6 +344,20 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.scrubber.RunManifest(ctx, manifestCID)
+}
+
+// Inspect holds an exclusive lock to report on a stable manifest and chunk set.
+func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inspector.Inspect(ctx)
+}
+
+// Similarity holds an exclusive lock for consistent name resolution and comparison.
+func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.SimilarityReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inspector.Similarity(ctx, a, b)
 }
 
 // Backup uses an exclusive lock to provide one repository-wide temporal

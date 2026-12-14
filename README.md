@@ -166,6 +166,8 @@ strata gc
 | `strata gc --dry-run` | Report unreferenced chunks without deleting them |
 | `strata scrub [manifest-cid]` | Verify all manifests and their referenced chunks, or check a single manifest by CID |
 | `strata scrub --all-chunks` | Also verify unreferenced chunks and distinguish orphan damage from file damage |
+| `strata inspect` | Report storage usage and the objects that benefit most from deduplication |
+| `strata similarity <name-or-cid-a> <name-or-cid-b>` | Compare chunks shared by two stored objects |
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
 
@@ -212,6 +214,69 @@ Additive fields may be introduced within the same schema version. Removing or
 changing an existing field requires a new schema version. These rules apply only
 to CLI JSON and do not change persisted CID,
 manifest, metadata, or Badger formats.
+
+### Storage inspection and content similarity
+
+```sh
+strata inspect
+strata similarity dataset-v1.bin dataset-v2.bin
+```
+
+`inspect` sums manifest file sizes for logical storage and counts each stored
+chunk payload once for physical storage, including orphan chunks. Physical
+storage is not filesystem disk usage: it excludes manifests, repository
+metadata, and Badger overhead. Space saved is logical minus physical and can
+be negative. The deduplication ratio is logical divided by physical (`n/a`, or
+`null` in JSON, when physical storage is zero).
+
+Total objects counts manifests. Unique chunks counts stored chunk CIDs, while
+shared chunks counts those referenced by at least two distinct manifests. The
+ranking shows up to three objects with the highest positive percentage of
+reused bytes. A chunk shared with another object contributes every occurrence;
+for chunks used by only one object, repeated occurrences after the first count
+as reused. Empty objects are not ranked.
+
+`similarity` accepts exact stored names or manifest CIDs, not local file paths.
+Use a CID when several objects have the same name. A valid CID takes precedence
+as a selector; use `name:<stored-name>` to select a literal name that looks like
+a CID or begins with `name:`. The report counts shared and exclusive chunk CIDs
+without repeats. Shared content is the bytes in the intersection divided by
+bytes in the union (100% for two empty objects; 0% for just one empty object).
+It measures overlap in chunks, not byte-level matches inside different chunks.
+
+Both commands support `--json`. They verify the manifests and chunk payloads
+used in the report and return an error rather than a partial report if those
+data cannot be read or verified. They do not change stored objects. `inspect`
+scans the whole repository, using temporary disk space for its chunk index.
+
+### Operation logs
+
+Add `--operation-log` to `gc`, `scrub`, `backup`, or `restore` to emit two JSON
+log lines to stderr:
+
+```sh
+strata gc --dry-run --operation-log
+```
+
+Each record has a timestamp (`time`), an `operation` name, and a `msg` of
+`operation_start` or `operation_complete`. The completion record adds
+`duration_ms` (elapsed command time in whole milliseconds), `result` (`success`
+or `failure`), and `success_count` and `failure_count` for that operation.
+Failures also include `error`, which contains only the error category, not the
+original message, paths, or diagnostic details. For example, a scrub with
+integrity findings counts as a failure.
+
+Counters are in memory, separate for each operation, and reset on each CLI
+invocation. Collect completion records to count outcomes across invocations.
+Timing starts after Cobra accepts the flags and positional arguments and includes
+command work such as repository open and close, any restore prompt, and writing
+the command result. Help and errors rejected before the operation starts do not
+emit operation logs.
+
+The flag leaves stdout, command errors, and exit codes unchanged. With both
+`--json` and `--operation-log`, stderr includes the log lines in addition to any
+normal error envelope; log records can be identified by `operation` and `msg`.
+Without `--operation-log`, the default output and JSON protocol are unchanged.
 
 ### Integrity checks with scrub
 

@@ -13,6 +13,8 @@ import (
 type application struct {
 	configPath          string
 	jsonOutput          bool
+	operationLog        bool
+	operationCounts     map[string]operationCount
 	closeRepositoryFunc func(*repository.Repository) error
 }
 
@@ -33,16 +35,19 @@ func newRootCommand(app *application) *cobra.Command {
 	})
 	root.PersistentFlags().StringVar(&app.configPath, "config", "strata.yaml", "configuration file")
 	root.PersistentFlags().BoolVar(&app.jsonOutput, "json", false, "emit the Strata JSON protocol")
+	root.PersistentFlags().BoolVar(&app.operationLog, "operation-log", false, "emit JSON operation logs to stderr for gc, scrub, backup, and restore")
 	root.AddCommand(
 		app.initCommand(),
 		app.addCommand(),
 		app.getCommand(),
 		app.listCommand(),
 		app.removeCommand(),
-		app.backupCommand(),
-		app.restoreCommand(),
-		app.gcCommand(),
-		app.scrubCommand(),
+		app.inspectCommand(),
+		app.similarityCommand(),
+		app.observeOperation(app.backupCommand()),
+		app.observeOperation(app.restoreCommand()),
+		app.observeOperation(app.gcCommand()),
+		app.observeOperation(app.scrubCommand()),
 	)
 	return root
 }

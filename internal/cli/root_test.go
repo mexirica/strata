@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/repository"
@@ -422,6 +423,147 @@ func TestWriteDestination_NoSpacePreservesExistingFile(t *testing.T) {
 type noSpaceReader struct{}
 
 func (noSpaceReader) Read([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+func TestCLI_InspectAndSimilarity(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "strata.yaml")
+	inputs := filepath.Join(dir, "inputs")
+	if err := os.Mkdir(inputs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executeCommand(t, "--config", configPath, "init")
+	add := func(parent, name, content string) string {
+		t.Helper()
+		path := filepath.Join(parent, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(executeCommand(t, "--config", configPath, "add", path))
+	}
+	first := add(dir, "first.bin", "identical")
+	add(dir, "second.bin", "identical")
+
+	if output := executeCommand(t, "--config", configPath, "inspect"); !strings.Contains(output, "Strata Storage Report") || !strings.Contains(output, "2.00x") || !strings.Contains(output, "Most Deduplicated Objects:") {
+		t.Fatalf("unexpected inspect output: %q", output)
+	}
+	output := executeCommand(t, "--config", configPath, "--json", "similarity", "first.bin", "second.bin")
+	var result struct {
+		Command string `json:"command"`
+		Data    struct {
+			CID     string  `json:"cid_a"`
+			Percent float64 `json:"shared_content_percent"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil || result.Command != "similarity" || result.Data.CID != first || result.Data.Percent != 100 {
+		t.Fatalf("unexpected similarity output: %s (%v)", output, err)
+	}
+
+	add(inputs, "first.bin", "different")
+	command := NewRootCommand()
+	var stdout bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetArgs([]string{"--config", configPath, "similarity", "first.bin", "second.bin"})
+	if err := command.Execute(); ExitCode(err) != ExitConflict || stdout.Len() != 0 {
+		t.Fatalf("ambiguous name: %v, stdout=%q", err, stdout.String())
+	}
+	if output := executeCommand(t, "--config", configPath, "similarity", first, "second.bin"); !strings.Contains(output, "100.0%") {
+		t.Fatalf("CID did not disambiguate the name: %q", output)
+	}
+}
+
+func TestCLI_OperationLog(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "strata.yaml")
+	backupBase := filepath.Join(dir, "private-backup")
+	backupPath := backupBase + ".backup.strata"
+	restored := filepath.Join(dir, "private-restore")
+	executeCommand(t, "--config", configPath, "init")
+
+	var stdout, stderr bytes.Buffer
+	app := &application{}
+	// Use a known time floor inside the GC command without relying on its runtime.
+	app.closeRepositoryFunc = func(repo *repository.Repository) error {
+		if !strings.Contains(stderr.String(), `"msg":"operation_start"`) {
+			t.Error("operation start was not logged before repository close")
+		}
+		time.Sleep(5 * time.Millisecond)
+		return repo.Close()
+	}
+
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantErr   error
+		category  ErrorCategory
+		successes uint64
+		failures  uint64
+		minMS     int64
+	}{
+		{name: "gc dry run", args: []string{"gc", "--dry-run"}, successes: 1, minMS: 5},
+		{name: "scrub", args: []string{"scrub", "--all-chunks"}, successes: 1},
+		{name: "backup", args: []string{"backup", backupBase}, successes: 1},
+		{name: "restore", args: []string{"restore", backupPath, restored}, successes: 1},
+		{name: "failed backup", args: []string{"backup", backupBase}, wantErr: ErrConflict, category: CategoryConflict, successes: 1, failures: 1},
+		{name: "failed gc", args: []string{"gc", "--config", filepath.Join(dir, "secret-missing.yaml")}, wantErr: os.ErrNotExist, category: CategoryIO, successes: 1, failures: 1},
+		{name: "failed restore", args: []string{"restore", filepath.Join(dir, "secret-missing.backup.strata"), restored}, wantErr: os.ErrNotExist, category: CategoryIO, successes: 1, failures: 1},
+		{name: "failed scrub", args: []string{"scrub", "secret-invalid-cid"}, wantErr: ErrInvalidInput, category: CategoryInvalidInput, successes: 1, failures: 1},
+		{name: "second gc", args: []string{"gc", "--dry-run"}, successes: 2, failures: 1, minMS: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout.Reset()
+			stderr.Reset()
+			command := newRootCommand(app)
+			command.SetOut(&stdout)
+			command.SetErr(&stderr)
+			command.SetArgs(append([]string{"--json", "--operation-log", "--config", configPath}, tc.args...))
+			err := command.Execute()
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("command error = %v, want %v", err, tc.wantErr)
+			}
+			wantResult := "success"
+			if tc.wantErr != nil {
+				wantResult = "failure"
+				if stdout.Len() != 0 {
+					t.Fatalf("failed operation wrote stdout: %s", &stdout)
+				}
+			} else {
+				var result ResultEnvelope
+				if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || !result.OK || result.Command != tc.args[0] {
+					t.Fatalf("invalid command output: %s (%v)", &stdout, err)
+				}
+			}
+
+			if strings.Contains(stderr.String(), dir) || strings.Contains(stderr.String(), "secret-") || strings.Contains(stderr.String(), "private-") {
+				t.Fatalf("operation logs exposed private data: %s", &stderr)
+			}
+			type record struct {
+				Time      time.Time      `json:"time"`
+				Message   string         `json:"msg"`
+				Operation string         `json:"operation"`
+				Duration  *int64         `json:"duration_ms"`
+				Result    string         `json:"result"`
+				Error     *ErrorCategory `json:"error"`
+				Successes *uint64        `json:"success_count"`
+				Failures  *uint64        `json:"failure_count"`
+			}
+			lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("want two log lines, got %q", lines)
+			}
+			var start, complete record
+			if err := json.Unmarshal([]byte(lines[0]), &start); err != nil || start.Message != "operation_start" || start.Operation != tc.args[0] || start.Time.IsZero() {
+				t.Fatalf("invalid start record: %s (%v)", lines[0], err)
+			}
+			if err := json.Unmarshal([]byte(lines[1]), &complete); err != nil || complete.Message != "operation_complete" || complete.Operation != tc.args[0] || complete.Time.IsZero() || complete.Result != wantResult ||
+				complete.Duration == nil || *complete.Duration < tc.minMS || complete.Successes == nil || *complete.Successes != tc.successes || complete.Failures == nil || *complete.Failures != tc.failures {
+				t.Fatalf("unexpected completion record: %s (%v)", lines[1], err)
+			}
+			if (tc.wantErr == nil && complete.Error != nil) || (tc.wantErr != nil && (complete.Error == nil || *complete.Error != tc.category)) {
+				t.Fatalf("unexpected error field: %s", lines[1])
+			}
+		})
+	}
+}
 
 func TestCLIWorkflow(t *testing.T) {
 	temporaryDir := t.TempDir()
