@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 )
 
 const repositoryShutdownTimeout = 5 * time.Second
+const signalResetAckFDEnv = "STRATA_TEST_SIGNAL_RESET_ACK_FD"
 
 type application struct {
 	configPath          string
@@ -73,6 +75,7 @@ func Execute() error {
 			// Restore default signal behavior after the first signal so a
 			// second Ctrl-C/SIGTERM can terminate blocked non-context-aware I/O.
 			stop()
+			ackSignalResetForTesting()
 		case <-resetDone:
 		}
 	}()
@@ -125,4 +128,21 @@ func (a *application) closeRepository(repo *repository.Repository) error {
 	ctx, cancel := context.WithTimeout(context.Background(), repositoryShutdownTimeout)
 	defer cancel()
 	return repo.Shutdown(ctx)
+}
+
+func ackSignalResetForTesting() {
+	fdValue := os.Getenv(signalResetAckFDEnv)
+	if fdValue == "" {
+		return
+	}
+	fd, err := strconv.Atoi(fdValue)
+	if err != nil {
+		return
+	}
+	file := os.NewFile(uintptr(fd), "signal-reset-ack")
+	if file == nil {
+		return
+	}
+	_, _ = file.Write([]byte{1})
+	_ = file.Close()
 }
