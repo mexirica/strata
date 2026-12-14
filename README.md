@@ -246,8 +246,10 @@ Ctrl+C; cancellation returns a partial summary and does not publish a report fil
 Use `strata scrub <manifest-cid> --json --report scrub.json` to save the same
 JSON envelope to a new file. `--report` also works for full scans and without
 `--json`. It saves healthy and damaged results only after the scan and repository
-close complete, never overwrites an existing path, and does not change the
-stdout/stderr routing. A report write failure is an operational error.
+close complete and never overwrites an existing path. If saving the report fails,
+the command returns the save error. After a completed `--all-chunks` scan, it
+still emits the findings and summary: in the JSON error on stderr with `--json`,
+or as text on stdout otherwise.
 
 | Finding `kind` | Recommended action |
 | --- | --- |

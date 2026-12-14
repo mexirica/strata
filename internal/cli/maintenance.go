@@ -223,7 +223,7 @@ func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err
 	}
 	if scanErr == nil && reportPath != "" {
 		if err := publishScrubReport(reportPath, writeEnvelope); err != nil {
-			return err
+			resultErr = err
 		}
 	}
 	if a.jsonOutput {

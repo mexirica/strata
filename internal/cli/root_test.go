@@ -130,7 +130,7 @@ func TestCLI_ScrubAllChunks(t *testing.T) {
 	if err := cmd.Execute(); ExitCode(err) != ExitCorruption || !IsJSONError(err) || stdout.Len() != 0 {
 		t.Fatalf("exit=%d, stdout=%q, err=%v", ExitCode(err), &stdout, err)
 	}
-	var envelope struct {
+	type scrubErrorEnvelope struct {
 		Schema string `json:"schema"`
 		OK     bool   `json:"ok"`
 		Error  struct {
@@ -146,6 +146,7 @@ func TestCLI_ScrubAllChunks(t *testing.T) {
 			} `json:"details"`
 		} `json:"error"`
 	}
+	var envelope scrubErrorEnvelope
 	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
 		t.Fatalf("invalid JSON %q: %v", &stderr, err)
 	}
@@ -159,6 +160,42 @@ func TestCLI_ScrubAllChunks(t *testing.T) {
 	if saved, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, stderr.Bytes()) {
 		t.Fatalf("saved report differs from stderr: %q, %v", saved, err)
 	}
+
+	for _, tc := range []struct {
+		name string
+		json bool
+	}{
+		{name: "JSON report save failure", json: true},
+		{name: "text report save failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, "missing", "scrub.json")
+			var stdout, stderr bytes.Buffer
+			cmd := NewRootCommand()
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{"--config", config, fmt.Sprintf("--json=%t", tc.json), "scrub", "--all-chunks", "--report", path})
+			err := cmd.Execute()
+			if ExitCode(err) != ExitIO || !errors.Is(err, os.ErrNotExist) || IsJSONError(err) != tc.json {
+				t.Fatalf("exit=%d, err=%v, stdout=%q, stderr=%q", ExitCode(err), err, &stdout, &stderr)
+			}
+			if tc.json {
+				var failed scrubErrorEnvelope
+				if err := json.Unmarshal(stderr.Bytes(), &failed); err != nil {
+					t.Fatalf("invalid JSON %q: %v", &stderr, err)
+				}
+				if stdout.Len() != 0 || failed.Schema != "strata.v1" || failed.OK || failed.Error.Code != "io" ||
+					!failed.Error.Details.AllChunks || failed.Error.Details.Counts != details.Counts ||
+					len(failed.Error.Details.Issues) != 1 || failed.Error.Details.Issues[0] != details.Issues[0] {
+					t.Fatalf("report save failure lost diagnostics: stdout=%q, stderr=%q", &stdout, &stderr)
+				}
+			} else if !strings.Contains(stdout.String(), "kind=corrupted_chunk") ||
+				!strings.Contains(stdout.String(), "issues=1 scanned=1") || !strings.Contains(stdout.String(), "orphan_damage=1") {
+				t.Fatalf("report save failure lost text diagnostics: %q", &stdout)
+			}
+		})
+	}
+
 	if got := executeCommand(t, "--config", config, "gc", "--dry-run"); !strings.Contains(got, "scanned=1 deleted=1") {
 		t.Fatalf("orphan should remain eligible for GC: %q", got)
 	}
