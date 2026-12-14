@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/dustin/go-humanize"
@@ -27,26 +28,7 @@ func (a *application) inspectCommand() *cobra.Command {
 			if a.jsonOutput {
 				return a.writeSuccess(cmd, "inspect", report)
 			}
-			ratio := "n/a"
-			if report.DeduplicationRatio != nil {
-				ratio = fmt.Sprintf("%.2fx", *report.DeduplicationRatio)
-			}
-			saved := humanize.Bytes(uint64(report.SavedBytes))
-			if report.SavedBytes < 0 {
-				saved = "-" + humanize.Bytes(uint64(-report.SavedBytes))
-			}
-			var output strings.Builder
-			fmt.Fprintf(&output, "Strata Storage Report\n\nLogical Storage:     %s\nPhysical Storage:    %s\nSpace Saved:         %s\nDeduplication Ratio: %s\n\nTotal Objects:       %d\nUnique Chunks:       %d\nShared Chunks:       %d\n",
-				humanize.Bytes(uint64(report.LogicalBytes)), humanize.Bytes(uint64(report.PhysicalBytes)), saved, ratio,
-				report.TotalObjects, report.UniqueChunks, report.SharedChunks)
-			if len(report.MostDeduplicated) != 0 {
-				fmt.Fprintln(&output, "\nMost Deduplicated Objects:")
-				for _, object := range report.MostDeduplicated {
-					fmt.Fprintf(&output, "  %q  %.1f%%  %s\n", object.Name, object.Deduplication, object.CID)
-				}
-			}
-			_, err := fmt.Fprint(cmd.OutOrStdout(), output.String())
-			return err
+			return writeInspectionReport(cmd.OutOrStdout(), report)
 		},
 	}
 }
@@ -68,9 +50,36 @@ func (a *application) similarityCommand() *cobra.Command {
 			if a.jsonOutput {
 				return a.writeSuccess(cmd, "similarity", report)
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Content Similarity\n\nFile A: %q\nFile B: %q\n\nShared Chunks:   %d\nUnique Chunks A: %d\nUnique Chunks B: %d\n\nShared Content:  %.1f%%\n",
-				report.FileA, report.FileB, report.SharedChunks, report.UniqueChunksA, report.UniqueChunksB, report.SharedContent)
-			return err
+			return writeSimilarityReport(cmd.OutOrStdout(), report)
 		},
 	}
+}
+
+func writeInspectionReport(writer io.Writer, report maintenance.InspectionReport) error {
+	ratio := "n/a"
+	if report.DeduplicationRatio != nil {
+		ratio = fmt.Sprintf("%.2fx", *report.DeduplicationRatio)
+	}
+	saved := humanize.Bytes(uint64(report.SavedBytes))
+	if report.SavedBytes < 0 {
+		saved = "-" + humanize.Bytes(uint64(-report.SavedBytes))
+	}
+	var output strings.Builder
+	fmt.Fprintf(&output, "Strata Storage Report\n\nLogical Storage:     %s\nPhysical Storage:    %s\nSpace Saved:         %s\nDeduplication Ratio: %s\n\nTotal Objects:       %d\nUnique Chunks:       %d\nShared Chunks:       %d\n",
+		humanize.Bytes(uint64(report.LogicalBytes)), humanize.Bytes(uint64(report.PhysicalBytes)), saved, ratio,
+		report.TotalObjects, report.UniqueChunks, report.SharedChunks)
+	if len(report.MostDeduplicated) != 0 {
+		fmt.Fprintln(&output, "\nMost Deduplicated Objects:")
+		for _, object := range report.MostDeduplicated {
+			fmt.Fprintf(&output, "  %q  %.1f%%  %s\n", object.Name, object.Deduplication, object.CID)
+		}
+	}
+	_, err := fmt.Fprint(writer, output.String())
+	return err
+}
+
+func writeSimilarityReport(writer io.Writer, report maintenance.SimilarityReport) error {
+	_, err := fmt.Fprintf(writer, "Content Similarity\n\nFile A: %q\nFile B: %q\n\nShared Chunks:   %d\nUnique Chunks A: %d\nUnique Chunks B: %d\n\nShared Content:  %.1f%%\n",
+		report.FileA, report.FileB, report.SharedChunks, report.UniqueChunksA, report.UniqueChunksB, report.SharedContent)
+	return err
 }
