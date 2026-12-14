@@ -68,6 +68,12 @@ without depending on Badger directly.
 bypasses its repository-wide coordination and is intended only for focused
 tests or future composition work.
 
+The CLI records maintenance command outcomes at the command boundary, rather
+than inside repository locks. It measures the entire command handler, including
+artifact publication and any result-writing or repository-close failures. The
+CLI owns the in-memory counters and can emit them with [operation logs](../../README.md#operation-logs);
+observability does not change repository errors or persisted state.
+
 ## Repository Model
 
 A repository contains immutable metadata and two content-addressed object

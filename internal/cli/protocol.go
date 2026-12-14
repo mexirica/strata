@@ -88,19 +88,29 @@ func (e *classifiedError) Error() string { return e.err.Error() }
 func (e *classifiedError) Unwrap() error { return e.err }
 
 func classifyError(err error) (ErrorCategory, any) {
+	return classifyErrorDetails(err, true)
+}
+
+func classifyErrorDetails(err error, includeDetails bool) (ErrorCategory, any) {
 	if err == nil {
 		return CategoryUnknown, nil
 	}
 	var classified *classifiedError
 	if errors.As(err, &classified) {
-		return classified.category, classified.details
+		if includeDetails {
+			return classified.category, classified.details
+		}
+		return classified.category, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return CategoryCancellation, nil
 	}
 	var restoreIntegrity *repository.RestoreIntegrityError
 	if errors.As(err, &restoreIntegrity) {
-		return CategoryCorruption, scrubIssueDetails(restoreIntegrity.Issues)
+		if includeDetails {
+			return CategoryCorruption, scrubIssueDetails(restoreIntegrity.Issues)
+		}
+		return CategoryCorruption, nil
 	}
 	if errors.Is(err, ErrInvalidInput) ||
 		errors.Is(err, repository.ErrInvalidConfig) ||
@@ -121,12 +131,14 @@ func classifyError(err error) (ErrorCategory, any) {
 		return CategoryInvalidInput, nil
 	}
 	if errors.Is(err, ErrConflict) ||
+		errors.Is(err, maintenance.ErrAmbiguousObject) ||
 		errors.Is(err, storage.ErrContentMismatch) ||
 		errors.Is(err, metadata.ErrIncompatibleRepository) ||
 		errors.Is(err, metadata.ErrLegacyRepository) {
 		return CategoryConflict, nil
 	}
 	if errors.Is(err, ErrCorruption) ||
+		errors.Is(err, maintenance.ErrMissingChunk) ||
 		errors.Is(err, cas.ErrCorruptedChunk) ||
 		errors.Is(err, file.ErrCorruptedManifest) ||
 		errors.Is(err, file.ErrChunkSizeMismatch) ||

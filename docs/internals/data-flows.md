@@ -104,6 +104,22 @@ the complete listing in memory. The single result envelope reaches stdout only
 after listing and repository Close succeed. Temporary files are closed and
 removed on every exit path; staging failures leave stdout empty.
 
+## Storage Inspection and Content Similarity
+
+Under the repository's exclusive lock, inspection pages through stored chunk
+CIDs, verifies each payload, and records its size in a disposable disk-backed
+index. A paginated manifest scan verifies references and records whether each
+chunk belongs to zero, one, or multiple manifests. A second manifest pass uses
+that index to build the bounded ranking without keeping repository-wide chunk
+or manifest maps in memory. The index is outside the repository and cleaned up
+before the report is returned.
+
+Similarity uses the same lock to resolve exact names or load the supplied
+manifest CIDs, then compares the two distinct chunk sets. It verifies the
+payload and size for each chunk in their union, reading shared payloads only
+once. Neither operation changes the storage format or repairs data. The CLI
+emits a result only after the repository closes successfully.
+
 ## Delete
 
 Delete removes only the manifest key. It is idempotent at the Badger layer and
