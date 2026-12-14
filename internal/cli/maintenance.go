@@ -1,14 +1,34 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
+)
+
+const (
+	scrubCommandName         = "scrub"
+	scrubAllChunksFlag       = "all-chunks"
+	scrubReportFlag          = "report"
+	scrubReportLabel         = "scrub report"
+	scrubFindingsTempPattern = ".strata-scrub-findings-*"
+	scrubReportTempPattern   = ".strata-scrub-*"
+)
+
+var (
+	errScrubTooManyTargets  = fmt.Errorf("%w: scrub accepts at most one manifest CID", ErrInvalidInput)
+	errScrubConflictingMode = fmt.Errorf("%w: --%s cannot be combined with a manifest CID", ErrInvalidInput, scrubAllChunksFlag)
+	errScrubEmptyReportPath = fmt.Errorf("%w: report path must not be empty", ErrInvalidInput)
 )
 
 func (a *application) gcCommand() *cobra.Command {
@@ -49,12 +69,16 @@ func (a *application) gcCommand() *cobra.Command {
 
 func (a *application) scrubCommand() *cobra.Command {
 	var reportPath string
+	var allChunks bool
 	command := &cobra.Command{
-		Use:   "scrub [manifest-cid]",
+		Use:   scrubCommandName + " [manifest-cid]",
 		Short: "Check repository or manifest integrity",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) > 1 {
-				return fmt.Errorf("%w: scrub accepts at most one manifest CID", ErrInvalidInput)
+				return errScrubTooManyTargets
+			}
+			if allChunks && len(args) != 0 {
+				return errScrubConflictingMode
 			}
 			return nil
 		},
@@ -67,13 +91,17 @@ func (a *application) scrubCommand() *cobra.Command {
 				}
 				target = &value
 			}
-			if cmd.Flags().Changed("report") {
+			if cmd.Flags().Changed(scrubReportFlag) {
 				if reportPath == "" {
-					return fmt.Errorf("%w: report path must not be empty", ErrInvalidInput)
+					return errScrubEmptyReportPath
 				}
-				if err := ensurePathDoesNotExist(reportPath, "scrub report"); err != nil {
+				if err := ensurePathDoesNotExist(reportPath, scrubReportLabel); err != nil {
 					return err
 				}
+			}
+
+			if allChunks {
+				return a.scrubAllChunks(cmd, reportPath)
 			}
 
 			var issues []maintenance.ScrubIssue
@@ -115,11 +143,116 @@ func (a *application) scrubCommand() *cobra.Command {
 			if integrityErr != nil {
 				return integrityErr
 			}
-			return a.writeSuccess(cmd, "scrub", data)
+			return a.writeSuccess(cmd, scrubCommandName, data)
 		},
 	}
-	command.Flags().StringVar(&reportPath, "report", "", "save the JSON envelope to a new file")
+	command.Flags().BoolVar(&allChunks, scrubAllChunksFlag, false, "verify all physical chunks, including orphans")
+	command.Flags().StringVar(&reportPath, scrubReportFlag, "", "save the JSON envelope to a new file")
 	return command
+}
+
+// scrubAllChunks stages diagnostics on disk so neither healthy repositories nor
+// arbitrarily many findings require repository-sized heap allocations.
+func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err error) {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var jsonFindings, textFindings *os.File
+	if a.jsonOutput || reportPath != "" {
+		temp, err := os.CreateTemp("", scrubFindingsTempPattern)
+		if err != nil {
+			return fmt.Errorf("stage JSON scrub findings: %w", err)
+		}
+		defer func() { err = errors.Join(err, cleanupScrubFindings(temp)) }()
+		jsonFindings = temp
+	}
+	if !a.jsonOutput {
+		temp, err := os.CreateTemp("", scrubFindingsTempPattern)
+		if err != nil {
+			return fmt.Errorf("stage text scrub findings: %w", err)
+		}
+		defer func() { err = errors.Join(err, cleanupScrubFindings(temp)) }()
+		textFindings = temp
+	}
+
+	var report maintenance.ScrubReport
+	var jsonSize, textSize int64
+	scanErr := a.withRepository(ctx, func(repo *repository.Repository) error {
+		var err error
+		report, err = repo.ScrubAllChunks(ctx, func(issue maintenance.ScrubIssue) error {
+			var jsonWritten, textWritten int
+			if jsonFindings != nil {
+				data, err := json.Marshal(newScrubFinding(issue))
+				if err != nil {
+					return err
+				}
+				if jsonSize != 0 {
+					data = append([]byte{','}, data...)
+				}
+				jsonWritten, err = jsonFindings.Write(data)
+				if err != nil {
+					return fmt.Errorf("stage JSON scrub finding: %w", err)
+				}
+			}
+			if textFindings != nil {
+				var err error
+				textWritten, err = fmt.Fprintln(textFindings, issue.String())
+				if err != nil {
+					return fmt.Errorf("stage text scrub finding: %w", err)
+				}
+			}
+			// Only replay complete findings, even if a temporary-file write fails.
+			jsonSize += int64(jsonWritten)
+			textSize += int64(textWritten)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("scrub repository: %w", err)
+		}
+		return nil
+	})
+	if scanErr == nil {
+		scanErr = ctx.Err()
+	}
+	resultErr := scanErr
+	if resultErr == nil && report.Issues > 0 {
+		resultErr = &classifiedError{err: integrityIssueCountError(report.Issues), category: CategoryCorruption}
+	}
+	writeEnvelope := func(w io.Writer) error {
+		return writeAllChunksEnvelope(w, io.NewSectionReader(jsonFindings, 0, jsonSize), report, resultErr)
+	}
+	if scanErr == nil && reportPath != "" {
+		if err := publishScrubReport(reportPath, writeEnvelope); err != nil {
+			return err
+		}
+	}
+	if a.jsonOutput {
+		if resultErr == nil {
+			return writeEnvelope(cmd.OutOrStdout())
+		}
+		if err := writeEnvelope(cmd.ErrOrStderr()); err != nil {
+			return &jsonExecutionError{err: errors.Join(resultErr, fmt.Errorf("write JSON error: %w", err))}
+		}
+		return &jsonExecutionError{err: resultErr}
+	}
+	if _, err := io.Copy(cmd.OutOrStdout(), io.NewSectionReader(textFindings, 0, textSize)); err != nil {
+		return errors.Join(err, resultErr)
+	}
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "issues=%d scanned=%d reachable=%d orphan=%d unknown=%d reachable_damage=%d orphan_damage=%d unknown_damage=%d reachability_complete=%t\n", report.Issues, report.ChunksScanned, report.ReachableChunks, report.OrphanChunks, report.UnknownChunks, report.ReachableDamage, report.OrphanDamage, report.UnknownDamage, report.ReachabilityComplete); err != nil {
+		return errors.Join(err, resultErr)
+	}
+	return resultErr
+}
+
+func cleanupScrubFindings(file *os.File) error {
+	var err error
+	if closeErr := file.Close(); closeErr != nil {
+		err = fmt.Errorf("close temporary scrub findings: %w", closeErr)
+	}
+	if removeErr := os.Remove(file.Name()); removeErr != nil {
+		err = errors.Join(err, fmt.Errorf("remove temporary scrub findings: %w", removeErr))
+	}
+	return err
 }
 
 type scrubResult struct {
@@ -128,22 +261,26 @@ type scrubResult struct {
 }
 
 func writeScrubReport(path string, data scrubResult, integrityErr error) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".strata-scrub-*")
+	return publishScrubReport(path, func(writer io.Writer) error {
+		if integrityErr != nil {
+			return WriteJSONError(writer, integrityErr)
+		}
+		return WriteJSONSuccess(writer, scrubCommandName, data)
+	})
+}
+
+func publishScrubReport(path string, write func(io.Writer) error) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), scrubReportTempPattern)
 	if err != nil {
 		return fmt.Errorf("create temporary scrub report for %q: %w", path, err)
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
 
-	if integrityErr == nil {
-		err = WriteJSONSuccess(temp, "scrub", data)
-	} else {
-		err = WriteJSONError(temp, integrityErr)
-	}
-	if err != nil {
+	if err := write(temp); err != nil {
 		return fmt.Errorf("write scrub report %q: %w", path, err)
 	}
-	if err := syncAndCloseTempFile(temp, "scrub report"); err != nil {
+	if err := syncAndCloseTempFile(temp, scrubReportLabel); err != nil {
 		return err
 	}
 	if err := os.Link(temp.Name(), path); err != nil {

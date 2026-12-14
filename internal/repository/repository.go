@@ -335,6 +335,14 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 	return r.scrubber.Run(ctx)
 }
 
+// ScrubAllChunks streams findings under the exclusive scrub lock. The callback
+// runs while the lock is held and must not call repository operations.
+func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.scrubber.RunAllChunks(ctx, emit)
+}
+
 // ScrubManifest checks one manifest and its referenced chunks under the same
 // exclusive lock as Scrub.
 func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {

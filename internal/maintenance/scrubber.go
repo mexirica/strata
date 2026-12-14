@@ -44,11 +44,26 @@ func (k IssueKind) String() string {
 	}
 }
 
+// ChunkReachability describes whether verified manifest roots reference a chunk.
+type ChunkReachability string
+
+const (
+	ChunkReachable ChunkReachability = "reachable"
+	ChunkOrphan    ChunkReachability = "orphan"
+	ChunkUnknown   ChunkReachability = "unknown"
+)
+
+var (
+	errNilScrubContext = errors.New("context is nil")
+	errNilScrubEmitter = errors.New("finding callback is nil")
+)
+
 type ScrubIssue struct {
-	Kind        IssueKind
-	ManifestCID *cid.CID
-	ChunkCID    *cid.CID
-	Err         error
+	Kind         IssueKind
+	ManifestCID  *cid.CID
+	ChunkCID     *cid.CID
+	Err          error
+	Reachability ChunkReachability
 }
 
 func (i ScrubIssue) String() string {
@@ -59,10 +74,28 @@ func (i ScrubIssue) String() string {
 	if i.ChunkCID != nil {
 		result += " chunk=" + i.ChunkCID.String()
 	}
+	if i.Reachability != "" {
+		result += " reachability=" + string(i.Reachability)
+	}
 	if i.Err != nil {
 		result += " error=" + i.Err.Error()
 	}
 	return result
+}
+
+// ScrubReport counts physical chunks separately from per-manifest findings.
+// Unknown chunks may be referenced by an unreadable manifest.
+type ScrubReport struct {
+	ManifestsScanned     int
+	ChunksScanned        int
+	ReachableChunks      int
+	OrphanChunks         int
+	UnknownChunks        int
+	ReachableDamage      int
+	OrphanDamage         int
+	UnknownDamage        int
+	Issues               int
+	ReachabilityComplete bool
 }
 
 type Scrubber struct {
@@ -83,46 +116,161 @@ func NewScrubber(casStore *cas.CAS, manifestStore *file.ManifestStore, pageSize 
 // exclusive lock for the complete run; lower-level calls rely on paged reads.
 func (s *Scrubber) Run(ctx context.Context) ([]ScrubIssue, error) {
 	if ctx == nil {
-		return nil, errors.New("context is nil")
+		return nil, errNilScrubContext
 	}
 
 	var issues []ScrubIssue
-	var cursor *cid.CID
-	for {
-		manifestCIDs, next, err := s.manifestStore.ListManifestCIDs(ctx, cursor, s.pageSize)
-		if err != nil {
-			return issues, err
-		}
-		for _, manifestCID := range manifestCIDs {
-			manifestIssues, err := s.inspectManifest(ctx, manifestCID, true)
-			issues = append(issues, manifestIssues...)
-			if err != nil {
-				return issues, err
-			}
-		}
-		if next == nil {
-			break
-		}
-		cursor = next
+	collect := func(issue ScrubIssue) error {
+		issues = append(issues, issue)
+		return nil
 	}
-	return issues, nil
+	_, _, err := s.walkManifests(ctx, nil, collect)
+	return issues, err
 }
 
 // RunManifest inspects one manifest and its referenced chunks without listing
 // manifests. An absent target returns storage.ErrNotFound, not a finding.
 func (s *Scrubber) RunManifest(ctx context.Context, manifestCID cid.CID) ([]ScrubIssue, error) {
 	if ctx == nil {
-		return nil, errors.New("context is nil")
+		return nil, errNilScrubContext
 	}
 	if !manifestCID.IsValid() {
 		return nil, cid.ErrInvalidCID
 	}
-	return s.inspectManifest(ctx, manifestCID, false)
+	return s.inspectManifest(ctx, manifestCID)
 }
 
-// inspectManifest compares verified chunk lengths individually and in total.
-// Missing or corrupt chunks do not contribute bytes to the reconstructed size.
-func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID, listed bool) ([]ScrubIssue, error) {
+// RunAllChunks verifies manifest references and every physical chunk. emit is
+// synchronous and must not retain all findings if bounded memory is required.
+// Temporary reachability state is disk-backed and removed on every exit path.
+// Callers must exclude mutations for the entire run. No repository data changes.
+func (s *Scrubber) RunAllChunks(ctx context.Context, emit func(ScrubIssue) error) (report ScrubReport, err error) {
+	if ctx == nil {
+		return report, errNilScrubContext
+	}
+	if emit == nil {
+		return report, errNilScrubEmitter
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	record := func(issue ScrubIssue) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := emit(issue); err != nil {
+			return err
+		}
+		report.Issues++
+		return nil
+	}
+	err = storage.WithTemporaryObjectSet(func(referenced storage.ReachabilitySet) error {
+		mark := func(chunkCID cid.CID) error {
+			return referenced.Add(ctx, chunkCID.Bytes())
+		}
+		manifestFinding := func(issue ScrubIssue) error {
+			if issue.ChunkCID != nil {
+				issue.Reachability = ChunkReachable
+			}
+			return record(issue)
+		}
+		var err error
+		report.ManifestsScanned, report.ReachabilityComplete, err = s.walkManifests(ctx, mark, manifestFinding)
+		if err != nil {
+			return err
+		}
+		return s.inspectPhysicalChunks(ctx, referenced, &report, record)
+	})
+	return report, err
+}
+
+func (s *Scrubber) walkManifests(ctx context.Context, mark func(cid.CID) error, emit func(ScrubIssue) error) (scanned int, complete bool, err error) {
+	complete = true
+	var cursor *cid.CID
+	for {
+		manifests, next, err := s.manifestStore.ListManifestCIDs(ctx, cursor, s.pageSize)
+		if err != nil {
+			return scanned, false, err
+		}
+		for _, manifestCID := range manifests {
+			readable, err := s.walkManifest(ctx, manifestCID, true, mark, emit)
+			if err != nil {
+				return scanned, false, err
+			}
+			scanned++
+			complete = complete && readable
+		}
+		if next == nil {
+			return scanned, complete, nil
+		}
+		cursor = next
+	}
+}
+
+func (s *Scrubber) inspectPhysicalChunks(ctx context.Context, referenced storage.ReachabilitySet, report *ScrubReport, emit func(ScrubIssue) error) error {
+	var cursor *cid.CID
+	for {
+		chunks, next, err := s.cas.ListChunks(ctx, cursor, s.pageSize)
+		if err != nil {
+			return err
+		}
+		for _, chunkCID := range chunks {
+			reachable, err := referenced.Contains(ctx, chunkCID.Bytes())
+			if err != nil {
+				return err
+			}
+			err = s.cas.Verify(ctx, chunkCID)
+			if err != nil && !errors.Is(err, cas.ErrCorruptedChunk) {
+				return fmt.Errorf("verify physical chunk %s: %w", chunkCID, err)
+			}
+			report.ChunksScanned++
+			if reachable {
+				report.ReachableChunks++
+				// Manifest inspection already emitted the affected file findings.
+				if err != nil {
+					report.ReachableDamage++
+				}
+				continue
+			}
+			classification := ChunkOrphan
+			if report.ReachabilityComplete {
+				report.OrphanChunks++
+				if err != nil {
+					report.OrphanDamage++
+				}
+			} else {
+				classification = ChunkUnknown
+				report.UnknownChunks++
+				if err != nil {
+					report.UnknownDamage++
+				}
+			}
+			if err == nil {
+				continue
+			}
+			value := chunkCID
+			if err := emit(ScrubIssue{Kind: IssueCorruptedChunk, ChunkCID: &value, Reachability: classification, Err: err}); err != nil {
+				return err
+			}
+		}
+		if next == nil {
+			return nil
+		}
+		cursor = next
+	}
+}
+
+func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID) ([]ScrubIssue, error) {
+	var issues []ScrubIssue
+	_, err := s.walkManifest(ctx, manifestCID, false, nil, func(issue ScrubIssue) error {
+		issues = append(issues, issue)
+		return nil
+	})
+	return issues, err
+}
+
+// walkManifest marks only verified references and reports whether the root was readable.
+func (s *Scrubber) walkManifest(ctx context.Context, manifestCID cid.CID, listed bool, mark func(cid.CID) error, emit func(ScrubIssue) error) (bool, error) {
 	manifest, err := s.manifestStore.Get(ctx, manifestCID)
 	if err != nil {
 		var kind IssueKind
@@ -134,44 +282,51 @@ func (s *Scrubber) inspectManifest(ctx context.Context, manifestCID cid.CID, lis
 		case errors.Is(err, file.ErrInvalidManifest):
 			kind = IssueInvalidManifest
 		default:
-			return nil, fmt.Errorf("read manifest %s: %w", manifestCID, err)
+			return false, fmt.Errorf("read manifest %s: %w", manifestCID, err)
 		}
-		return []ScrubIssue{{Kind: kind, ManifestCID: &manifestCID, Err: err}}, nil
+		return false, emit(ScrubIssue{Kind: kind, ManifestCID: &manifestCID, Err: err})
 	}
 
-	var issues []ScrubIssue
 	var size int64
 	for _, chunkReference := range manifest.Chunks {
+		if mark != nil {
+			if err := mark(chunkReference.CID); err != nil {
+				return true, err
+			}
+		}
 		chunk, err := s.cas.Get(ctx, chunkReference.CID)
 		if err != nil {
 			kind := IssueCorruptedChunk
 			if errors.Is(err, storage.ErrNotFound) {
 				kind = IssueMissingChunk
 			} else if !errors.Is(err, cas.ErrCorruptedChunk) {
-				return issues, fmt.Errorf("read chunk %s for manifest %s: %w", chunkReference.CID, manifestCID, err)
+				return true, fmt.Errorf("read chunk %s for manifest %s: %w", chunkReference.CID, manifestCID, err)
 			}
-			manifestValue, chunkValue := manifestCID, chunkReference.CID
-			issues = append(issues, ScrubIssue{Kind: kind, ManifestCID: &manifestValue, ChunkCID: &chunkValue, Err: err})
+			chunkValue := chunkReference.CID
+			if err := emit(ScrubIssue{Kind: kind, ManifestCID: &manifestCID, ChunkCID: &chunkValue, Err: err}); err != nil {
+				return true, err
+			}
 			continue
 		}
 		if uint64(len(chunk)) != chunkReference.Size {
-			manifestValue, chunkValue := manifestCID, chunkReference.CID
-			issues = append(issues, ScrubIssue{
+			chunkValue := chunkReference.CID
+			if err := emit(ScrubIssue{
 				Kind:        IssueChunkSizeMismatch,
-				ManifestCID: &manifestValue,
+				ManifestCID: &manifestCID,
 				ChunkCID:    &chunkValue,
 				Err:         fmt.Errorf("%w: chunk size is %d, reference declares %d", file.ErrChunkSizeMismatch, len(chunk), chunkReference.Size),
-			})
+			}); err != nil {
+				return true, err
+			}
 		}
 		size += int64(len(chunk))
 	}
 	if size != manifest.Size {
-		manifestValue := manifestCID
-		issues = append(issues, ScrubIssue{
+		return true, emit(ScrubIssue{
 			Kind:        IssueManifestSizeMismatch,
-			ManifestCID: &manifestValue,
+			ManifestCID: &manifestCID,
 			Err:         fmt.Errorf("manifest size is %d, chunks total %d", manifest.Size, size),
 		})
 	}
-	return issues, nil
+	return true, nil
 }

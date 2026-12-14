@@ -53,7 +53,7 @@ func Execute() error {
 	app := &application{}
 	root := newRootCommand(app)
 	err := root.Execute()
-	if err != nil && app.jsonOutput {
+	if err != nil && app.jsonOutput && !IsJSONError(err) {
 		if writeErr := WriteJSONError(root.ErrOrStderr(), err); writeErr != nil {
 			return errors.Join(err, fmt.Errorf("write JSON error: %w", writeErr))
 		}
