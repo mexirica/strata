@@ -652,11 +652,21 @@ func TestRepository_RetrievalTerminalStatesReleaseResources(t *testing.T) {
 		if _, err := io.ReadAll(reader); err != nil {
 			t.Fatalf("ReadAll: %v", err)
 		}
-		if err := reader.Close(); err != nil {
-			t.Fatalf("Repeated Close: %v", err)
+		gcDone := make(chan error, 1)
+		go func() {
+			_, err := n.RunGC(context.Background(), false)
+			gcDone <- err
+		}()
+		select {
+		case err := <-gcDone:
+			if err != nil {
+				t.Fatalf("GC after EOF: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("GC remained blocked after EOF")
 		}
-		if _, err := n.RunGC(context.Background(), false); err != nil {
-			t.Fatalf("GC after EOF: %v", err)
+		if err := reader.Close(); err != nil {
+			t.Fatalf("Repeated Close after EOF: %v", err)
 		}
 	})
 
