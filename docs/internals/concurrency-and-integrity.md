@@ -24,6 +24,11 @@ cannot overlap any facade operation. This stabilizes the manifest set and
 reachability for the complete scan and prevents stores or deletes from changing
 the inspected set.
 
+Store admission is separately limited by `max_concurrent_ingestions`, and
+maintenance admission is separately limited by `max_concurrent_maintenance`.
+Waiting for either slot is context-cancellable. These admission limits bound
+in-flight write pressure before repository locks are acquired.
+
 `Close` is idempotent through `sync.Once`, but it waits for active operations.
 A retrieval reader releases automatically at EOF or a terminal read or context
 error. Callers must still close it when stopping early; repeated `Close` calls
@@ -141,6 +146,7 @@ Checks include:
 - a target size that is not a power of two;
 - a maximum chunk size above 64 MiB;
 - nonpositive file, chunk-count, or name limits;
+- nonpositive concurrent ingestion or maintenance limits;
 - counts or name lengths that cannot fit their manifest fields;
 - manifest allocations that cannot fit an `int`;
 - a maximum file size greater than `maxChunks * minChunkSize`.

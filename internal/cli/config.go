@@ -16,20 +16,24 @@ import (
 )
 
 type config struct {
-	DataDir       string `mapstructure:"data_dir" yaml:"data_dir"`
-	HashAlgorithm string `mapstructure:"hash_algorithm" yaml:"hash_algorithm"`
-	MaxFileSize   int64  `mapstructure:"max_file_size" yaml:"max_file_size"`
-	MaxChunks     int    `mapstructure:"max_chunks" yaml:"max_chunks"`
-	MaxNameBytes  int    `mapstructure:"max_name_bytes" yaml:"max_name_bytes"`
+	DataDir                  string `mapstructure:"data_dir" yaml:"data_dir"`
+	HashAlgorithm            string `mapstructure:"hash_algorithm" yaml:"hash_algorithm"`
+	MaxFileSize              int64  `mapstructure:"max_file_size" yaml:"max_file_size"`
+	MaxChunks                int    `mapstructure:"max_chunks" yaml:"max_chunks"`
+	MaxNameBytes             int    `mapstructure:"max_name_bytes" yaml:"max_name_bytes"`
+	MaxConcurrentIngestions  int    `mapstructure:"max_concurrent_ingestions" yaml:"max_concurrent_ingestions"`
+	MaxConcurrentMaintenance int    `mapstructure:"max_concurrent_maintenance" yaml:"max_concurrent_maintenance"`
 }
 
 func defaultConfig() config {
 	return config{
-		DataDir:       ".strata/data",
-		HashAlgorithm: "blake3",
-		MaxFileSize:   10 * 1024 * 1024 * 1024,
-		MaxChunks:     40960,
-		MaxNameBytes:  4096,
+		DataDir:                  ".strata/data",
+		HashAlgorithm:            "blake3",
+		MaxFileSize:              10 * 1024 * 1024 * 1024,
+		MaxChunks:                40960,
+		MaxNameBytes:             4096,
+		MaxConcurrentIngestions:  4,
+		MaxConcurrentMaintenance: 1,
 	}
 }
 
@@ -45,6 +49,8 @@ func loadConfig(path string) (config, error) {
 	v.SetDefault("max_file_size", defaults.MaxFileSize)
 	v.SetDefault("max_chunks", defaults.MaxChunks)
 	v.SetDefault("max_name_bytes", defaults.MaxNameBytes)
+	v.SetDefault("max_concurrent_ingestions", defaults.MaxConcurrentIngestions)
+	v.SetDefault("max_concurrent_maintenance", defaults.MaxConcurrentMaintenance)
 	if err := v.ReadInConfig(); err != nil {
 		var parseErr viper.ConfigParseError
 		if errors.As(err, &parseErr) {
@@ -73,11 +79,13 @@ func (c config) repositoryConfig() (repository.Config, error) {
 		return repository.Config{}, fmt.Errorf("%w: unsupported hash_algorithm %q", ErrInvalidInput, c.HashAlgorithm)
 	}
 	return repository.Config{
-		DataDir:       c.DataDir,
-		HashAlgorithm: algorithm,
-		MaxFileSize:   c.MaxFileSize,
-		MaxChunks:     c.MaxChunks,
-		MaxNameBytes:  c.MaxNameBytes,
+		DataDir:                  c.DataDir,
+		HashAlgorithm:            algorithm,
+		MaxFileSize:              c.MaxFileSize,
+		MaxChunks:                c.MaxChunks,
+		MaxNameBytes:             c.MaxNameBytes,
+		MaxConcurrentIngestions:  c.MaxConcurrentIngestions,
+		MaxConcurrentMaintenance: c.MaxConcurrentMaintenance,
 	}, nil
 }
 

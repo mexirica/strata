@@ -175,7 +175,15 @@ func TestFailureStore_NoSpaceCloseRecovery(t *testing.T) {
 		t.Run(string(phase), func(t *testing.T) {
 			ctx := context.Background()
 			path := filepath.Join(t.TempDir(), "db")
-			cfg := repository.Config{DataDir: path, HashAlgorithm: cid.AlgBlake3, MaxFileSize: 4096, MaxChunks: 64, MaxNameBytes: 128}
+			cfg := repository.Config{
+				DataDir:                  path,
+				HashAlgorithm:            cid.AlgBlake3,
+				MaxFileSize:              4096,
+				MaxChunks:                64,
+				MaxNameBytes:             128,
+				MaxConcurrentIngestions:  4,
+				MaxConcurrentMaintenance: 1,
+			}
 			node, err := repository.Init(ctx, repository.InitConfig{Config: cfg, Chunking: chunker.Config{Algorithm: chunker.FastCDC, MinSize: 64, NormalSize: 128, MaxSize: 256}})
 			if err != nil {
 				t.Fatal(err)
@@ -315,7 +323,15 @@ func TestFailureStore_RulesAreIndependentAndConcurrent(t *testing.T) {
 func TestHarness_ReopenRepositoryRetrievesScrubsAndCollects(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "db")
-	config := repository.Config{DataDir: path, HashAlgorithm: cid.AlgBlake3, MaxFileSize: 512, MaxChunks: 8, MaxNameBytes: 128}
+	config := repository.Config{
+		DataDir:                  path,
+		HashAlgorithm:            cid.AlgBlake3,
+		MaxFileSize:              512,
+		MaxChunks:                8,
+		MaxNameBytes:             128,
+		MaxConcurrentIngestions:  4,
+		MaxConcurrentMaintenance: 1,
+	}
 	node, err := repository.Init(ctx, repository.InitConfig{Config: config, Chunking: chunker.Config{
 		Algorithm: chunker.FastCDC, MinSize: 64, NormalSize: 128, MaxSize: 256,
 	}})
