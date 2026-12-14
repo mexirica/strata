@@ -106,6 +106,10 @@ removed on every exit path; staging failures leave stdout empty.
 
 ## Storage Inspection and Content Similarity
 
+Inspector construction requires both the chunk and manifest stores and a
+positive page size. Invalid setup returns `maintenance.ErrInvalidConfig`
+without starting a scan.
+
 Under the repository's exclusive lock, inspection pages through stored chunk
 CIDs, verifies each payload, and records its size in a disposable disk-backed
 index. A paginated manifest scan verifies references and records whether each

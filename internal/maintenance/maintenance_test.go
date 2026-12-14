@@ -50,10 +50,41 @@ func newMaintenanceStores(t testing.TB, db storage.ObjectStorage) (*cas.CAS, *fi
 	return casStore, manifests
 }
 
+func TestNewInspector_InvalidConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		omitChunks    bool
+		omitManifests bool
+		pageSize      int
+	}{
+		{name: "nil chunk store", omitChunks: true, pageSize: 1},
+		{name: "nil manifest store", omitManifests: true, pageSize: 1},
+		{name: "zero page size", pageSize: 0},
+		{name: "negative page size", pageSize: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks, manifests, _ := setupMaintenance(t)
+			if tc.omitChunks {
+				chunks = nil
+			}
+			if tc.omitManifests {
+				manifests = nil
+			}
+			inspector, err := maintenance.NewInspector(chunks, manifests, tc.pageSize)
+			if inspector != nil || !errors.Is(err, maintenance.ErrInvalidConfig) {
+				t.Fatalf("NewInspector returned (%v, %v), want (nil, ErrInvalidConfig)", inspector, err)
+			}
+		})
+	}
+}
+
 func TestInspector_StorageAndSimilarity(t *testing.T) {
 	ctx := context.Background()
 	casStore, manifests, _ := setupMaintenance(t)
-	inspector := maintenance.NewInspector(casStore, manifests, 1)
+	inspector, err := maintenance.NewInspector(casStore, manifests, 1)
+	if err != nil {
+		t.Fatalf("create inspector: %v", err)
+	}
 	scratch := t.TempDir()
 	t.Setenv("TMPDIR", scratch)
 	putChunk := func(data string) file.ChunkReference {

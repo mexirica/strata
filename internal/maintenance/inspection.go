@@ -59,8 +59,15 @@ type Inspector struct {
 	pageSize  int
 }
 
-func NewInspector(chunks *cas.CAS, manifests *file.ManifestStore, pageSize int) *Inspector {
-	return &Inspector{chunks: chunks, manifests: manifests, pageSize: pageSize}
+// NewInspector requires both stores and a positive page size.
+func NewInspector(chunks *cas.CAS, manifests *file.ManifestStore, pageSize int) (*Inspector, error) {
+	if chunks == nil || manifests == nil {
+		return nil, fmt.Errorf("%w: chunk and manifest stores must not be nil", ErrInvalidConfig)
+	}
+	if pageSize <= 0 {
+		return nil, fmt.Errorf("%w: page size must be greater than zero", ErrInvalidConfig)
+	}
+	return &Inspector{chunks: chunks, manifests: manifests, pageSize: pageSize}, nil
 }
 
 func (i *Inspector) Inspect(ctx context.Context) (InspectionReport, error) {

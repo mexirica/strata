@@ -229,7 +229,10 @@ func (r *Repository) buildServices(contentHasher hasher.Hasher, config Config, s
 	if err != nil {
 		return fmt.Errorf("create scrubber: %w", err)
 	}
-	r.inspector = maintenance.NewInspector(casStore, manifestStore, maintenancePageSize)
+	r.inspector, err = maintenance.NewInspector(casStore, manifestStore, maintenancePageSize)
+	if err != nil {
+		return fmt.Errorf("create inspector: %w", err)
+	}
 	return nil
 }
 
