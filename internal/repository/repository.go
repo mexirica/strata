@@ -297,8 +297,8 @@ func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (
 	return r.files.Store(ctx, name, reader)
 }
 
-// Retrieve holds a shared repository lock for the stream's lifetime. Callers
-// must Close even after EOF to release it and allow GC or repository shutdown.
+// Retrieve holds a shared repository lock until EOF, a terminal read error,
+// or Close. Callers may stop early only by calling Close.
 func (r *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
 	r.mu.RLock()
 	reader, manifest, err := r.files.Retrieve(ctx, manifestCID)
@@ -382,12 +382,23 @@ func (r *Repository) Close() error {
 
 type lockedReader struct {
 	io.ReadCloser
-	unlock func()
-	once   sync.Once
+	unlock   func()
+	once     sync.Once
+	closeErr error
+}
+
+func (r *lockedReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil {
+		_ = r.Close()
+	}
+	return n, err
 }
 
 func (r *lockedReader) Close() error {
-	err := r.ReadCloser.Close()
-	r.once.Do(r.unlock)
-	return err
+	r.once.Do(func() {
+		r.closeErr = r.ReadCloser.Close()
+		r.unlock()
+	})
+	return r.closeErr
 }
