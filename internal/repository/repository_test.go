@@ -1140,6 +1140,127 @@ func TestRepositoryOpenSecondProcessFailsAsAlreadyInUse(t *testing.T) {
 	}
 }
 
+func TestRepository_ShutdownIdleAndRepeatedClose(t *testing.T) {
+	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := n.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown idle repository: %v", err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("repeated Close: %v", err)
+	}
+	if _, _, err := n.List(context.Background(), nil, 1); !errors.Is(err, repository.ErrClosed) {
+		t.Fatalf("List after shutdown error = %v, want repository.ErrClosed", err)
+	}
+}
+
+func TestRepository_ShutdownRejectsNewOperations(t *testing.T) {
+	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	release := make(chan struct{})
+	t.Cleanup(func() { closeSignal(release) })
+	started := make(chan struct{})
+	storeDone := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "holding.bin", &gatedReader{
+			started: started,
+			release: release,
+			data:    bytes.Repeat([]byte("h"), 128),
+		})
+		storeDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("holding ingestion did not start")
+	}
+
+	shutdownDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		shutdownDone <- n.Shutdown(ctx)
+	}()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		_, _, err := n.List(context.Background(), nil, 1)
+		if errors.Is(err, repository.ErrShuttingDown) {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("operations were not rejected during shutdown: %v", err)
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	closeSignal(release)
+	if err := <-storeDone; err != nil {
+		t.Fatalf("holding Store failed: %v", err)
+	}
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+}
+
+func TestRepository_ShutdownTimeoutThenDrain(t *testing.T) {
+	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	release := make(chan struct{})
+	t.Cleanup(func() { closeSignal(release) })
+	started := make(chan struct{})
+	storeDone := make(chan error, 1)
+	go func() {
+		_, err := n.Store(context.Background(), "holding.bin", &gatedReader{
+			started: started,
+			release: release,
+			data:    bytes.Repeat([]byte("h"), 128),
+		})
+		storeDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("holding ingestion did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err = n.Shutdown(ctx)
+	if !errors.Is(err, repository.ErrShutdownTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown timeout error = %v, want ErrShutdownTimeout + DeadlineExceeded", err)
+	}
+	if _, _, err := n.List(context.Background(), nil, 1); !errors.Is(err, repository.ErrShuttingDown) {
+		t.Fatalf("List during draining shutdown error = %v, want repository.ErrShuttingDown", err)
+	}
+
+	closeSignal(release)
+	if err := <-storeDone; err != nil {
+		t.Fatalf("holding Store failed: %v", err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("Close after timeout drain: %v", err)
+	}
+	if _, _, err := n.List(context.Background(), nil, 1); !errors.Is(err, repository.ErrClosed) {
+		t.Fatalf("List after final close error = %v, want repository.ErrClosed", err)
+	}
+}
+
 func TestRepositoryOpenHelperProcess(t *testing.T) {
 	if os.Getenv("STRATA_TEST_OPEN_HELPER") != "1" {
 		return
