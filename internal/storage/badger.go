@@ -20,7 +20,10 @@ type Badger struct {
 func NewBadger(path string) (*Badger, error) {
 	lock, err := acquireDirectoryLock(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: storage directory %q: %w", ErrAlreadyInUse, path, err)
+		if errors.Is(err, errDirectoryLockHeld) {
+			return nil, fmt.Errorf("%w: storage directory %q: %w", ErrAlreadyInUse, path, err)
+		}
+		return nil, fmt.Errorf("acquire storage directory lock in %q: %w", path, (&Badger{directory: path}).translateError(err))
 	}
 	opts := badger.DefaultOptions(path).WithSyncWrites(true).WithBypassLockGuard(true)
 	opts.Logger = nil // suppress verbose logs during normal ops

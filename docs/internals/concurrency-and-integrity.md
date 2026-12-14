@@ -119,16 +119,15 @@ complete commit followed by an error. See the README recovery procedure.
 
 ## Process Boundary
 
-The repository lock coordinates goroutines in one process only. Badger provides its
-own directory lock, and the supported operational model is one Strata process
-per repository. There is no cross-process operation protocol or distributed
-lease.
+The repository lock coordinates goroutines in one process only. The supported
+operational model is one Strata process per repository. There is no cross-process
+operation protocol or distributed lease.
 
-If a second process opens the same data directory, Strata detects Badger's
-directory-lock failure and reports `repository is already in use`. The diagnostic
-includes the affected directory and directs the operator to stop the other process
-and retry. It does not remove the Badger `LOCK`/PID file or replace Badger's
-exclusion mechanism.
+Strata acquires an exclusive, nonblocking lock on the data directory before
+opening Badger and bypasses Badger's lock guard. If another process holds that
+directory lock, Strata reports `repository is already in use`, includes the
+affected directory, and directs the operator to stop the other process and retry.
+Strata releases the lock after Badger closes or if opening Badger fails.
 
 ## Configuration Validation
 
