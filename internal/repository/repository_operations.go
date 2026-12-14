@@ -1,0 +1,237 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"io"
+
+	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/file"
+	"github.com/mexirica/strata/internal/maintenance"
+)
+
+func makeSlotPool(limit int) chan struct{} {
+	slots := make(chan struct{}, limit)
+	for i := 0; i < limit; i++ {
+		slots <- struct{}{}
+	}
+	return slots
+}
+
+func acquireSlot(ctx context.Context, slots chan struct{}, shutdown <-chan struct{}) error {
+	if ctx == nil {
+		return errors.New("context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-shutdown:
+		return ErrShuttingDown
+	case <-slots:
+		return nil
+	}
+}
+
+func releaseSlot(slots chan struct{}) {
+	slots <- struct{}{}
+}
+
+func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+	if reader == nil {
+		return cid.CID{}, file.ErrNilReader
+	}
+	if err := acquireSlot(ctx, r.ingestionSlots, r.shutdownSignal); err != nil {
+		return cid.CID{}, err
+	}
+	defer releaseSlot(r.ingestionSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return cid.CID{}, err
+	}
+	defer endOperation()
+	r.beginIngestion()
+	var readBytes int64
+	defer func() {
+		r.endIngestion(readBytes)
+	}()
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	countedReader := &countingReader{
+		reader: reader,
+		onRead: func(n int) {
+			readBytes += int64(n)
+			r.addIngestionBytes(n)
+		},
+	}
+	return r.files.Store(ctx, name, countedReader)
+}
+
+// Retrieve holds a shared repository lock until EOF, a terminal read error,
+// or Close. Callers may stop early only by calling Close.
+func (r *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	r.mu.RLock()
+	reader, manifest, err := r.files.Retrieve(ctx, manifestCID)
+	if err != nil {
+		r.mu.RUnlock()
+		endOperation()
+		return nil, nil, err
+	}
+	return &lockedReader{ReadCloser: reader, unlock: r.mu.RUnlock, done: endOperation}, manifest, nil
+}
+
+func (r *Repository) Delete(ctx context.Context, manifestCID cid.CID) error {
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return err
+	}
+	defer endOperation()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.files.Delete(ctx, manifestCID)
+}
+
+func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]file.StoredManifest, *cid.CID, error) {
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer endOperation()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.files.List(ctx, after, limit)
+}
+
+func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return maintenance.GCReport{}, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return maintenance.GCReport{}, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gc.Run(ctx, dryRun)
+}
+
+func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return nil, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.scrubber.Run(ctx)
+}
+
+// ScrubAllChunks streams findings under the exclusive scrub lock. The callback
+// runs while the lock is held and must not call repository operations.
+func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return maintenance.ScrubReport{}, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return maintenance.ScrubReport{}, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.scrubber.RunAllChunks(ctx, emit)
+}
+
+// ScrubManifest checks one manifest and its referenced chunks under the same
+// exclusive lock as Scrub.
+func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return nil, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.scrubber.RunManifest(ctx, manifestCID)
+}
+
+// Inspect holds an exclusive lock to report on a stable manifest and chunk set.
+func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return maintenance.InspectionReport{}, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return maintenance.InspectionReport{}, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inspector.Inspect(ctx)
+}
+
+// Similarity holds an exclusive lock for consistent name resolution and comparison.
+func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.SimilarityReport, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return maintenance.SimilarityReport{}, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return maintenance.SimilarityReport{}, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inspector.Similarity(ctx, a, b)
+}
+
+// Backup uses an exclusive lock to provide one repository-wide temporal
+// snapshot across manifests, chunks, and metadata during stream export.
+func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+		return err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.storage.Backup(ctx, writer)
+}

@@ -5,10 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
 )
+
+const repositoryShutdownTimeout = 5 * time.Second
 
 type application struct {
 	configPath          string
@@ -57,7 +63,9 @@ func newRootCommand(app *application) *cobra.Command {
 func Execute() error {
 	app := &application{}
 	root := newRootCommand(app)
-	err := root.Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := root.ExecuteContext(ctx)
 	if err != nil && app.jsonOutput && !IsJSONError(err) {
 		if writeErr := WriteJSONError(root.ErrOrStderr(), err); writeErr != nil {
 			return errors.Join(err, fmt.Errorf("write JSON error: %w", writeErr))
@@ -103,5 +111,7 @@ func (a *application) closeRepository(repo *repository.Repository) error {
 	if a.closeRepositoryFunc != nil {
 		return a.closeRepositoryFunc(repo)
 	}
-	return repo.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), repositoryShutdownTimeout)
+	defer cancel()
+	return repo.Shutdown(ctx)
 }

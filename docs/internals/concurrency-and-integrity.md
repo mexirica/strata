@@ -17,7 +17,7 @@ content-level verification in the manifest and CAS stores.
 | Backup | Exclusive | For the complete backup stream |
 | Inspect and similarity | Exclusive | For name resolution, scanning, and report calculation |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
-| Close | Exclusive | Until Badger closes |
+| Shutdown / Close | Lifecycle state gate | Until in-flight operations drain and Badger closes |
 
 Store, retrieve, delete, and list can overlap. Scrub and garbage collection
 cannot overlap any facade operation. This stabilizes the manifest set and
@@ -29,11 +29,17 @@ maintenance admission is separately limited by `max_concurrent_maintenance`.
 Waiting for either slot is context-cancellable. These admission limits bound
 in-flight write pressure before repository locks are acquired.
 
-`Close` is idempotent through `sync.Once`, but it waits for active operations.
+Repository lifecycle has three states: accepting, shutting down, and closed.
+When shutdown starts, new operations are rejected with `repository.ErrShuttingDown`.
+`Shutdown(ctx)` then drains active operations and closes Badger exactly once;
+if `ctx` expires first, it returns `repository.ErrShutdownTimeout` (wrapping
+the context error) while shutdown continues in the background. After closure,
+operations return `repository.ErrClosed`. `Close` delegates to shutdown with a
+background context and is safe to call repeatedly.
+
 A retrieval reader releases automatically at EOF or a terminal read or context
-error. Callers must still close it when stopping early; repeated `Close` calls
-are safe. A reader that is abandoned before EOF can block garbage collection
-and shutdown indefinitely.
+error. Callers must still close it when stopping early. A reader that is
+abandoned before EOF can block garbage collection and shutdown completion.
 
 ## Atomicity Boundaries
 
