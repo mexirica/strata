@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -124,6 +125,22 @@ func TestBadger_SecondOpenFailsAsAlreadyInUse(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), path) {
 		t.Fatalf("second NewBadger lost storage directory: %v", err)
+	}
+}
+
+func TestBadger_OpenPathErrorIsNotAlreadyInUse(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "regular-file")
+	if err := os.WriteFile(parent, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	_, err := storage.NewBadger(filepath.Join(parent, "data"))
+	if err == nil {
+		t.Fatal("NewBadger unexpectedly succeeded for path under regular file")
+	}
+	if errors.Is(err, storage.ErrAlreadyInUse) {
+		t.Fatalf("NewBadger returned ErrAlreadyInUse for non-lock failure: %v", err)
 	}
 }
 
