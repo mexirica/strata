@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -102,6 +103,27 @@ func TestBadger_PutIfNotExistsRejectsDifferentContent(t *testing.T) {
 	inserted, err := db.PutIfNotExists(ctx, []byte("key"), []byte("second"))
 	if inserted || !errors.Is(err, storage.ErrContentMismatch) {
 		t.Fatalf("expected non-inserted ErrContentMismatch, got inserted=%v err=%v", inserted, err)
+	}
+}
+
+func TestBadger_SecondOpenFailsAsAlreadyInUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "badger")
+	first, err := storage.NewBadger(path)
+	if err != nil {
+		t.Fatalf("first NewBadger: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+
+	second, err := storage.NewBadger(path)
+	if second != nil {
+		_ = second.Close()
+		t.Fatal("second NewBadger unexpectedly succeeded")
+	}
+	if !errors.Is(err, storage.ErrAlreadyInUse) {
+		t.Fatalf("second NewBadger returned %v, want ErrAlreadyInUse", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Fatalf("second NewBadger lost storage directory: %v", err)
 	}
 }
 

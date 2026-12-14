@@ -846,8 +846,8 @@ func TestRepositoryOpenSecondProcessFailsAsAlreadyInUse(t *testing.T) {
 			t.Fatalf("second-process error %q does not contain %q", message, detail)
 		}
 	}
-	if !strings.Contains(message, "Badger database") || !strings.Contains(message, "Cannot acquire directory lock") {
-		t.Fatalf("second-process error lost original Badger diagnostic: %q", message)
+	if !strings.Contains(message, "cannot acquire directory lock") || !strings.Contains(message, "resource temporarily unavailable") {
+		t.Fatalf("second-process error lost original directory-lock diagnostic: %q", message)
 	}
 }
 
