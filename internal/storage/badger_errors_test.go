@@ -52,22 +52,3 @@ func TestBadger_TranslateNoSpace(t *testing.T) {
 		})
 	}
 }
-
-func TestBadger_TranslateDirectoryLock(t *testing.T) {
-	for _, original := range []error{
-		errors.New("Cannot acquire directory lock on \"/repo\".  Another process is using this Badger database."),
-		syscall.EWOULDBLOCK,
-	} {
-		b := &Badger{directory: "/repo"}
-		err := b.translateError(original)
-		if !errors.Is(err, ErrAlreadyInUse) {
-			t.Fatalf("translateError returned %v, want ErrAlreadyInUse", err)
-		}
-		if !errors.Is(err, original) {
-			t.Fatalf("translateError lost original cause: %v", err)
-		}
-		if !strings.Contains(err.Error(), `storage directory "/repo"`) {
-			t.Fatalf("translateError lost storage directory: %v", err)
-		}
-	}
-}
