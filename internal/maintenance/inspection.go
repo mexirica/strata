@@ -79,70 +79,10 @@ func (i *Inspector) Inspect(ctx context.Context) (InspectionReport, error) {
 		if err := i.indexChunks(ctx, index, &report); err != nil {
 			return err
 		}
-		if err := i.walkManifests(ctx, func(_ cid.CID, manifest file.FileManifest) error {
-			if err := addBytes(&report.LogicalBytes, manifest.Size); err != nil {
-				return err
-			}
-			report.TotalObjects++
-			refs, err := distinctChunks(ctx, manifest)
-			if err != nil {
-				return err
-			}
-			for id, size := range refs {
-				key := id.Bytes()
-				entry, err := index.Get(ctx, key)
-				if err != nil {
-					return referencedChunkError(id, err)
-				}
-				if binary.BigEndian.Uint64(entry[:8]) != size {
-					return chunkSizeError(id)
-				}
-				// Saturate at two distinct manifests: the ranking needs only shared/not shared.
-				if entry[8] < 2 {
-					entry[8]++
-					if entry[8] == 2 {
-						report.SharedChunks++
-					}
-					if err := index.Put(ctx, key, entry); err != nil {
-						return fmt.Errorf("update inspection index: %w", err)
-					}
-				}
-			}
-			return nil
-		}); err != nil {
+		if err := i.countChunkReferences(ctx, index, &report); err != nil {
 			return err
 		}
-		return i.walkManifests(ctx, func(id cid.CID, manifest file.FileManifest) error {
-			if manifest.Size == 0 {
-				return nil
-			}
-			refs, err := distinctChunks(ctx, manifest)
-			if err != nil {
-				return err
-			}
-			var exclusiveBytes int64
-			for chunkID, size := range refs {
-				entry, err := index.Get(ctx, chunkID.Bytes())
-				if err != nil {
-					return fmt.Errorf("read inspection index: %w", err)
-				}
-				if entry[8] == 1 {
-					exclusiveBytes += int64(size)
-				}
-			}
-			if saved := manifest.Size - exclusiveBytes; saved > 0 {
-				report.MostDeduplicated = append(report.MostDeduplicated, ObjectDeduplication{
-					Name: manifest.Name, CID: id.String(), Deduplication: percent(saved, manifest.Size),
-				})
-				slices.SortStableFunc(report.MostDeduplicated, func(a, b ObjectDeduplication) int {
-					return cmp.Compare(b.Deduplication, a.Deduplication)
-				})
-				if len(report.MostDeduplicated) > inspectionRankLimit {
-					report.MostDeduplicated = report.MostDeduplicated[:inspectionRankLimit]
-				}
-			}
-			return nil
-		})
+		return i.rankObjects(ctx, index, &report)
 	})
 	if err != nil {
 		return InspectionReport{}, err
@@ -153,6 +93,81 @@ func (i *Inspector) Inspect(ctx context.Context) (InspectionReport, error) {
 		report.DeduplicationRatio = &ratio
 	}
 	return report, nil
+}
+
+func (i *Inspector) countChunkReferences(ctx context.Context, index storage.ObjectStorage, report *InspectionReport) error {
+	return i.walkManifests(ctx, func(_ cid.CID, manifest file.FileManifest) error {
+		if err := addBytes(&report.LogicalBytes, manifest.Size); err != nil {
+			return err
+		}
+		report.TotalObjects++
+
+		chunkSizes, err := distinctChunks(ctx, manifest)
+		if err != nil {
+			return err
+		}
+		for id, size := range chunkSizes {
+			key := id.Bytes()
+			entry, err := index.Get(ctx, key)
+			if err != nil {
+				return referencedChunkError(id, err)
+			}
+			if binary.BigEndian.Uint64(entry[:8]) != size {
+				return chunkSizeError(id)
+			}
+			// Saturate at two distinct manifests: the ranking needs only shared/not shared.
+			if entry[8] >= 2 {
+				continue
+			}
+			entry[8]++
+			if entry[8] == 2 {
+				report.SharedChunks++
+			}
+			if err := index.Put(ctx, key, entry); err != nil {
+				return fmt.Errorf("update inspection index: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func (i *Inspector) rankObjects(ctx context.Context, index storage.ObjectStorage, report *InspectionReport) error {
+	return i.walkManifests(ctx, func(id cid.CID, manifest file.FileManifest) error {
+		if manifest.Size == 0 {
+			return nil
+		}
+		chunkSizes, err := distinctChunks(ctx, manifest)
+		if err != nil {
+			return err
+		}
+		var exclusiveBytes int64
+		for chunkID, size := range chunkSizes {
+			entry, err := index.Get(ctx, chunkID.Bytes())
+			if err != nil {
+				return fmt.Errorf("read inspection index: %w", err)
+			}
+			if entry[8] == 1 {
+				exclusiveBytes += int64(size)
+			}
+		}
+
+		savedBytes := manifest.Size - exclusiveBytes
+		if savedBytes <= 0 {
+			return nil
+		}
+		report.MostDeduplicated = append(report.MostDeduplicated, ObjectDeduplication{
+			Name:          manifest.Name,
+			CID:           id.String(),
+			Deduplication: percent(savedBytes, manifest.Size),
+		})
+		slices.SortStableFunc(report.MostDeduplicated, func(a, b ObjectDeduplication) int {
+			return cmp.Compare(b.Deduplication, a.Deduplication)
+		})
+		if len(report.MostDeduplicated) > inspectionRankLimit {
+			report.MostDeduplicated = report.MostDeduplicated[:inspectionRankLimit]
+		}
+		return nil
+	})
 }
 
 func (i *Inspector) indexChunks(ctx context.Context, index storage.ObjectStorage, report *InspectionReport) error {
@@ -190,36 +205,38 @@ func (i *Inspector) Similarity(ctx context.Context, a, b string) (SimilarityRepo
 	if err != nil {
 		return SimilarityReport{}, err
 	}
-	left, err := distinctChunks(ctx, objects[0].Manifest)
+	chunksA, err := distinctChunks(ctx, objects[0].Manifest)
 	if err != nil {
 		return SimilarityReport{}, err
 	}
-	right, err := distinctChunks(ctx, objects[1].Manifest)
+	chunksB, err := distinctChunks(ctx, objects[1].Manifest)
 	if err != nil {
 		return SimilarityReport{}, err
 	}
 	report := SimilarityReport{
-		FileA: objects[0].Manifest.Name, FileB: objects[1].Manifest.Name,
-		CIDA: objects[0].CID.String(), CIDB: objects[1].CID.String(),
+		FileA: objects[0].Manifest.Name,
+		FileB: objects[1].Manifest.Name,
+		CIDA:  objects[0].CID.String(),
+		CIDB:  objects[1].CID.String(),
 	}
 	var unionBytes int64
-	for id, size := range left {
+	for id, size := range chunksA {
 		if err := i.verifyChunk(ctx, id, size); err != nil {
 			return SimilarityReport{}, err
 		}
 		if err := addBytes(&unionBytes, int64(size)); err != nil {
 			return SimilarityReport{}, err
 		}
-		if other, ok := right[id]; ok {
-			if other != size {
+		if sizeB, shared := chunksB[id]; shared {
+			if sizeB != size {
 				return SimilarityReport{}, chunkSizeError(id)
 			}
 			report.SharedChunks++
 			report.SharedBytes += int64(size)
-			delete(right, id)
+			delete(chunksB, id)
 		}
 	}
-	for id, size := range right {
+	for id, size := range chunksB {
 		if err := i.verifyChunk(ctx, id, size); err != nil {
 			return SimilarityReport{}, err
 		}
@@ -227,8 +244,8 @@ func (i *Inspector) Similarity(ctx context.Context, a, b string) (SimilarityRepo
 			return SimilarityReport{}, err
 		}
 	}
-	report.UniqueChunksA = len(left) - report.SharedChunks
-	report.UniqueChunksB = len(right)
+	report.UniqueChunksA = len(chunksA) - report.SharedChunks
+	report.UniqueChunksB = len(chunksB)
 	report.SharedContent = 100
 	if unionBytes != 0 {
 		report.SharedContent = percent(report.SharedBytes, unionBytes)
@@ -241,30 +258,23 @@ func (i *Inspector) resolveObjects(ctx context.Context, selectors [2]string) ([2
 	var byName [2]bool
 	for index, selector := range selectors {
 		if name, ok := strings.CutPrefix(selector, "name:"); ok {
-			selectors[index], byName[index] = name, true
-		} else if id, err := cid.ParseCID(selector); err == nil {
-			manifest, err := i.manifests.Get(ctx, id)
-			if err != nil {
-				return objects, fmt.Errorf("load object %q: %w", selector, err)
-			}
-			objects[index] = file.StoredManifest{CID: id, Manifest: manifest}
-		} else {
+			selectors[index] = name
 			byName[index] = true
+			continue
 		}
+		id, err := cid.ParseCID(selector)
+		if err != nil {
+			byName[index] = true
+			continue
+		}
+		manifest, err := i.manifests.Get(ctx, id)
+		if err != nil {
+			return objects, fmt.Errorf("load object %q: %w", selector, err)
+		}
+		objects[index] = file.StoredManifest{CID: id, Manifest: manifest}
 	}
 	if byName[0] || byName[1] {
-		if err := i.walkManifests(ctx, func(id cid.CID, manifest file.FileManifest) error {
-			for index, name := range selectors {
-				if !byName[index] || manifest.Name != name {
-					continue
-				}
-				if objects[index].CID.IsValid() {
-					return fmt.Errorf("%w %q; use a manifest CID", ErrAmbiguousObject, name)
-				}
-				objects[index] = file.StoredManifest{CID: id, Manifest: manifest}
-			}
-			return nil
-		}); err != nil {
+		if err := i.resolveObjectNames(ctx, selectors, byName, &objects); err != nil {
 			return objects, err
 		}
 	}
@@ -274,6 +284,21 @@ func (i *Inspector) resolveObjects(ctx context.Context, selectors [2]string) ([2
 		}
 	}
 	return objects, nil
+}
+
+func (i *Inspector) resolveObjectNames(ctx context.Context, names [2]string, byName [2]bool, objects *[2]file.StoredManifest) error {
+	return i.walkManifests(ctx, func(id cid.CID, manifest file.FileManifest) error {
+		for index, name := range names {
+			if !byName[index] || manifest.Name != name {
+				continue
+			}
+			if objects[index].CID.IsValid() {
+				return fmt.Errorf("%w %q; use a manifest CID", ErrAmbiguousObject, name)
+			}
+			objects[index] = file.StoredManifest{CID: id, Manifest: manifest}
+		}
+		return nil
+	})
 }
 
 func (i *Inspector) walkManifests(ctx context.Context, visit func(cid.CID, file.FileManifest) error) error {
