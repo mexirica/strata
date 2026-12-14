@@ -15,6 +15,7 @@ content-level verification in the manifest and CAS stores.
 | List | Shared | For the facade call |
 | Scrub (manifest scan, single manifest, or all chunks) | Exclusive | For the complete inspection |
 | Backup | Exclusive | For the complete backup stream |
+| Inspect and similarity | Exclusive | For name resolution, scanning, and report calculation |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
 | Close | Exclusive | Until Badger closes |
 

@@ -50,6 +50,84 @@ func newMaintenanceStores(t testing.TB, db storage.ObjectStorage) (*cas.CAS, *fi
 	return casStore, manifests
 }
 
+func TestInspector_StorageAndSimilarity(t *testing.T) {
+	ctx := context.Background()
+	casStore, manifests, _ := setupMaintenance(t)
+	inspector := maintenance.NewInspector(casStore, manifests, 1)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	putChunk := func(data string) file.ChunkReference {
+		t.Helper()
+		id, err := casStore.Put(ctx, []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file.ChunkReference{CID: id, Size: uint64(len(data))}
+	}
+	putManifest := func(name string, refs ...file.ChunkReference) cid.CID {
+		t.Helper()
+		manifest := file.FileManifest{Version: file.CurrentVersion, Name: name, Chunks: refs}
+		for _, ref := range refs {
+			manifest.Size += int64(ref.Size)
+		}
+		id, err := manifests.Put(ctx, manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	shared, repeated, rightOnly := putChunk("abc"), putChunk("de"), putChunk("fghij")
+	putChunk("orphan chunk")
+	a := putManifest("a.bin", shared, repeated, repeated)
+	b := putManifest("b.bin", shared, rightOnly)
+	empty := putManifest("empty")
+
+	report, err := inspector.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.LogicalBytes != 15 || report.PhysicalBytes != 22 || report.SavedBytes != -7 || report.TotalObjects != 3 || report.UniqueChunks != 4 || report.SharedChunks != 1 ||
+		report.DeduplicationRatio == nil || math.Abs(*report.DeduplicationRatio-15.0/22) > 1e-12 {
+		t.Fatalf("unexpected storage report: %+v", report)
+	}
+	if ranks := report.MostDeduplicated; len(ranks) != 2 || ranks[0].CID != a.String() || math.Abs(ranks[0].Deduplication-500.0/7) > 1e-12 || ranks[1].CID != b.String() || ranks[1].Deduplication != 37.5 {
+		t.Fatalf("unexpected ranking: %+v", ranks)
+	}
+
+	for _, tc := range []struct {
+		name, a, b           string
+		shared, onlyA, onlyB int
+		sharedBytes          int64
+		percent              float64
+	}{
+		{"weighted", "a.bin", b.String(), 1, 1, 1, 3, 30},
+		{"same object", a.String(), "name:a.bin", 2, 0, 0, 5, 100},
+		{"two empty objects", empty.String(), "empty", 0, 0, 0, 0, 100},
+		{"one empty object", "empty", "b.bin", 0, 0, 2, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := inspector.Similarity(ctx, tc.a, tc.b)
+			if err != nil || result.SharedChunks != tc.shared || result.UniqueChunksA != tc.onlyA || result.UniqueChunksB != tc.onlyB || result.SharedBytes != tc.sharedBytes || result.SharedContent != tc.percent {
+				t.Fatalf("similarity = %+v, %v", result, err)
+			}
+		})
+	}
+
+	if err := casStore.Delete(ctx, shared.CID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspector.Inspect(ctx); !errors.Is(err, maintenance.ErrMissingChunk) {
+		t.Fatalf("inspect with missing chunk: %v", err)
+	}
+	if _, err := inspector.Similarity(ctx, a.String(), b.String()); !errors.Is(err, maintenance.ErrMissingChunk) {
+		t.Fatalf("similarity with missing chunk: %v", err)
+	}
+	entries, err := os.ReadDir(scratch)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("scratch not cleaned up: %v, %v", entries, err)
+	}
+}
+
 func TestGarbageCollector_HighCardinalityAndTemporaryCleanup(t *testing.T) {
 	tempRoot := t.TempDir()
 	t.Setenv("TMPDIR", tempRoot)
