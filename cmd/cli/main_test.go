@@ -43,8 +43,8 @@ func TestMain_JSONInvalidInput(t *testing.T) {
 }
 
 func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("signal termination semantics differ on Windows")
+	if runtime.GOOS != "linux" {
+		t.Skip("signal coordination via /proc requires Linux")
 	}
 	if os.Getenv("STRATA_TEST_DOUBLE_INTERRUPT") == "1" {
 		os.Args = []string{
@@ -73,11 +73,18 @@ func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
 	}
 
 	child := exec.Command(os.Args[0], "-test.run=^TestMain_SecondInterruptTerminatesRestorePrompt$")
+	ackReader, ackWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer ackReader.Close()
+	child.ExtraFiles = []*os.File{ackWriter}
 	child.Env = append(os.Environ(),
 		"STRATA_TEST_DOUBLE_INTERRUPT=1",
 		"STRATA_TEST_DOUBLE_INTERRUPT_CONFIG="+configPath,
 		"STRATA_TEST_DOUBLE_INTERRUPT_BACKUP="+backupPath,
 		"STRATA_TEST_DOUBLE_INTERRUPT_DEST="+restoreDir,
+		"STRATA_TEST_SIGNAL_RESET_ACK_FD=3",
 	)
 	stdin, err := child.StdinPipe()
 	if err != nil {
@@ -95,9 +102,15 @@ func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
 	if err := child.Start(); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
+	_ = ackWriter.Close()
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- child.Wait()
+	}()
 	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_, _ = child.Process.Wait()
+		if child.ProcessState == nil {
+			_ = child.Process.Kill()
+		}
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -128,6 +141,8 @@ func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
 
 	select {
 	case <-promptSeen:
+	case err := <-waitDone:
+		t.Fatalf("child exited before prompt: %v", err)
 	case <-time.After(5 * time.Second):
 		stderrMu.Lock()
 		currentStderr := stderr.String()
@@ -138,15 +153,28 @@ func TestMain_SecondInterruptTerminatesRestorePrompt(t *testing.T) {
 	if err := child.Process.Signal(os.Interrupt); err != nil {
 		t.Fatalf("first interrupt: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	ackDone := make(chan error, 1)
+	go func() {
+		var marker [1]byte
+		_, readErr := ackReader.Read(marker[:])
+		ackDone <- readErr
+	}()
+	select {
+	case ackErr := <-ackDone:
+		if ackErr != nil {
+			t.Fatalf("signal reset acknowledgement read: %v", ackErr)
+		}
+	case err := <-waitDone:
+		t.Fatalf("child exited before signal-reset acknowledgement: %v", err)
+	case <-time.After(5 * time.Second):
+		stderrMu.Lock()
+		currentStderr := stderr.String()
+		stderrMu.Unlock()
+		t.Fatalf("timed out waiting for signal-reset acknowledgement; stderr=%q", currentStderr)
+	}
 	if err := child.Process.Signal(os.Interrupt); err != nil {
 		t.Fatalf("second interrupt: %v", err)
 	}
-
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- child.Wait()
-	}()
 
 	select {
 	case err := <-waitDone:
