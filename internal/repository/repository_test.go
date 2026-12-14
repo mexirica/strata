@@ -633,6 +633,115 @@ func TestRepository_GCWaitsForOpenRetrieval(t *testing.T) {
 	}
 }
 
+func TestRepository_RetrievalTerminalStatesReleaseResources(t *testing.T) {
+	t.Run("EOF", func(t *testing.T) {
+		n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		manifestCID, err := n.Store(context.Background(), "eof.bin", bytes.NewReader(bytes.Repeat([]byte("e"), 300)))
+		if err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+		reader, _, err := n.Retrieve(context.Background(), manifestCID)
+		if err != nil {
+			t.Fatalf("Retrieve: %v", err)
+		}
+
+		if _, err := io.ReadAll(reader); err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatalf("Repeated Close: %v", err)
+		}
+		if _, err := n.RunGC(context.Background(), false); err != nil {
+			t.Fatalf("GC after EOF: %v", err)
+		}
+	})
+
+	t.Run("context cancellation", func(t *testing.T) {
+		n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		manifestCID, err := n.Store(context.Background(), "cancel.bin", bytes.NewReader(bytes.Repeat([]byte("c"), 300)))
+		if err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		reader, _, err := n.Retrieve(ctx, manifestCID)
+		if err != nil {
+			t.Fatalf("Retrieve: %v", err)
+		}
+		cancel()
+
+		if _, err := io.ReadAll(reader); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadAll error = %v, want context.Canceled", err)
+		}
+		if _, err := n.RunGC(context.Background(), false); err != nil {
+			t.Fatalf("GC after cancellation: %v", err)
+		}
+	})
+
+	t.Run("terminal read error", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		n, err := repository.Init(context.Background(), validInitConfig(dataDir))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		manifestCID, err := n.Store(context.Background(), "missing.bin", bytes.NewReader(bytes.Repeat([]byte("m"), 300)))
+		if err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+		if err := n.Close(); err != nil {
+			t.Fatalf("Close before corruption: %v", err)
+		}
+
+		db, err := storage.NewBadger(dataDir)
+		if err != nil {
+			t.Fatalf("Open Badger: %v", err)
+		}
+		ctx := context.Background()
+		var after []byte
+		for {
+			keys, next, err := db.ListKeysPage(ctx, []byte("chunk:"), after, 100)
+			if err != nil {
+				t.Fatalf("List chunks: %v", err)
+			}
+			for _, key := range keys {
+				if err := db.Delete(ctx, key); err != nil {
+					t.Fatalf("Delete chunk: %v", err)
+				}
+			}
+			if next == nil {
+				break
+			}
+			after = next
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close Badger: %v", err)
+		}
+
+		n, err = repository.Open(ctx, validConfig(dataDir))
+		if err != nil {
+			t.Fatalf("Open repository: %v", err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		reader, _, err := n.Retrieve(ctx, manifestCID)
+		if err != nil {
+			t.Fatalf("Retrieve: %v", err)
+		}
+		if _, err := io.ReadAll(reader); err == nil {
+			t.Fatal("ReadAll succeeded for missing chunk")
+		}
+		if _, err := n.RunGC(ctx, false); err != nil {
+			t.Fatalf("GC after terminal read error: %v", err)
+		}
+	})
+}
+
 func TestRepository_GCConcurrentWithStoreRetrieveAndDelete(t *testing.T) {
 	n, err := repository.Init(context.Background(), validInitConfig(filepath.Join(t.TempDir(), "data")))
 	if err != nil {
