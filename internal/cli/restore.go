@@ -156,6 +156,25 @@ func readBackupChecksum(backupPath string) (string, error) {
 	return hex.EncodeToString(sum), nil
 }
 
+func (a *application) restoreRepositoryConfig(dataDir string) (repository.Config, error) {
+	cfg := defaultConfig()
+	if _, err := os.Stat(a.configPath); err == nil {
+		var loadErr error
+		cfg, loadErr = loadConfig(a.configPath)
+		if loadErr != nil {
+			return repository.Config{}, fmt.Errorf("read restore configuration %q: %w", a.configPath, loadErr)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return repository.Config{}, fmt.Errorf("inspect restore configuration %q: %w", a.configPath, err)
+	}
+	repoConfig, err := cfg.repositoryConfig()
+	if err != nil {
+		return repository.Config{}, err
+	}
+	repoConfig.DataDir = dataDir
+	return repoConfig, nil
+}
+
 type restoreDestination struct {
 	exists   bool
 	nonEmpty bool
@@ -190,25 +209,6 @@ func confirmRestore(input io.Reader, output io.Writer) (bool, error) {
 	return answer == "y" || answer == "yes", nil
 }
 
-func (a *application) restoreRepositoryConfig(dataDir string) (repository.Config, error) {
-	cfg := defaultConfig()
-	if _, err := os.Stat(a.configPath); err == nil {
-		var loadErr error
-		cfg, loadErr = loadConfig(a.configPath)
-		if loadErr != nil {
-			return repository.Config{}, fmt.Errorf("read restore configuration %q: %w", a.configPath, loadErr)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return repository.Config{}, fmt.Errorf("inspect restore configuration %q: %w", a.configPath, err)
-	}
-	repoConfig, err := cfg.repositoryConfig()
-	if err != nil {
-		return repository.Config{}, err
-	}
-	repoConfig.DataDir = dataDir
-	return repoConfig, nil
-}
-
 func publishRestore(tempDir, dataDir string, replaceAuthorized bool) error {
 	destination, err := inspectRestoreDestination(dataDir)
 	if err != nil {
@@ -234,32 +234,32 @@ func publishRestore(tempDir, dataDir string, replaceAuthorized bool) error {
 		return nil
 	}
 
-	{
-		oldTemp, err := os.CreateTemp(filepath.Dir(dataDir), ".strata-restore-old-*")
-		if err != nil {
-			return fmt.Errorf("reserve rollback path for restore destination %q: %w", dataDir, err)
-		}
-		oldPath := oldTemp.Name()
-		if err := oldTemp.Close(); err != nil {
-			_ = os.Remove(oldPath)
-			return fmt.Errorf("close rollback path for restore destination %q: %w", dataDir, err)
-		}
-		if err := os.Remove(oldPath); err != nil {
-			return fmt.Errorf("prepare rollback path for restore destination %q: %w", dataDir, err)
-		}
-		if err := os.Rename(dataDir, oldPath); err != nil {
-			return fmt.Errorf("preserve existing restore destination %q: %w", dataDir, err)
-		}
-		if err := os.Rename(tempDir, dataDir); err != nil {
-			if rollbackErr := os.Rename(oldPath, dataDir); rollbackErr != nil {
-				return errors.Join(fmt.Errorf("publish restored repository %q: %w", dataDir, err),
-					fmt.Errorf("restore previous destination %q: %w", dataDir, rollbackErr))
-			}
-			return fmt.Errorf("publish restored repository %q: %w", dataDir, err)
-		}
-		if err := os.RemoveAll(oldPath); err != nil {
-			return fmt.Errorf("remove previous restore destination %q: %w", oldPath, err)
-		}
-		return nil
+	oldTemp, err := os.CreateTemp(filepath.Dir(dataDir), ".strata-restore-old-*")
+	if err != nil {
+		return fmt.Errorf("reserve rollback path for restore destination %q: %w", dataDir, err)
 	}
+	oldPath := oldTemp.Name()
+	if err := oldTemp.Close(); err != nil {
+		_ = os.Remove(oldPath)
+		return fmt.Errorf("close rollback path for restore destination %q: %w", dataDir, err)
+	}
+	if err := os.Remove(oldPath); err != nil {
+		return fmt.Errorf("prepare rollback path for restore destination %q: %w", dataDir, err)
+	}
+	if err := os.Rename(dataDir, oldPath); err != nil {
+		return fmt.Errorf("preserve existing restore destination %q: %w", dataDir, err)
+	}
+	if err := os.Rename(tempDir, dataDir); err != nil {
+		if rollbackErr := os.Rename(oldPath, dataDir); rollbackErr != nil {
+			return errors.Join(
+				fmt.Errorf("publish restored repository %q: %w", dataDir, err),
+				fmt.Errorf("restore previous destination %q: %w", dataDir, rollbackErr),
+			)
+		}
+		return fmt.Errorf("publish restored repository %q: %w", dataDir, err)
+	}
+	if err := os.RemoveAll(oldPath); err != nil {
+		return fmt.Errorf("remove previous restore destination %q: %w", oldPath, err)
+	}
+	return nil
 }

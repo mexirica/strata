@@ -18,7 +18,7 @@ func makeSlotPool(limit int) chan struct{} {
 	return slots
 }
 
-func acquireSlot(ctx context.Context, slots chan struct{}, shutdown <-chan struct{}) error {
+func acquireSlot(ctx context.Context, slots chan struct{}, shutdown <-chan struct{}, shutdownErr func() error) error {
 	if ctx == nil {
 		return errors.New("context is nil")
 	}
@@ -29,6 +29,9 @@ func acquireSlot(ctx context.Context, slots chan struct{}, shutdown <-chan struc
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-shutdown:
+		if shutdownErr != nil {
+			return shutdownErr()
+		}
 		return ErrShuttingDown
 	case <-slots:
 		return nil
@@ -43,7 +46,7 @@ func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (
 	if reader == nil {
 		return cid.CID{}, file.ErrNilReader
 	}
-	if err := acquireSlot(ctx, r.ingestionSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.ingestionSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return cid.CID{}, err
 	}
 	defer releaseSlot(r.ingestionSlots)
@@ -110,7 +113,7 @@ func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]fil
 }
 
 func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.GCReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -127,7 +130,7 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -146,7 +149,7 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 // ScrubAllChunks streams findings under the exclusive scrub lock. The callback
 // runs while the lock is held and must not call repository operations.
 func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.ScrubReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -165,7 +168,7 @@ func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.S
 // ScrubManifest checks one manifest and its referenced chunks under the same
 // exclusive lock as Scrub.
 func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -183,7 +186,7 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 
 // Inspect holds an exclusive lock to report on a stable manifest and chunk set.
 func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.InspectionReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -201,7 +204,7 @@ func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport,
 
 // Similarity holds an exclusive lock for consistent name resolution and comparison.
 func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.SimilarityReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.SimilarityReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -220,7 +223,7 @@ func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.S
 // Backup uses an exclusive lock to provide one repository-wide temporal
 // snapshot across manifests, chunks, and metadata during stream export.
 func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return err
 	}
 	defer releaseSlot(r.maintenanceSlots)

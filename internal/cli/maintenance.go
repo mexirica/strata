@@ -151,6 +151,40 @@ func (a *application) scrubCommand() *cobra.Command {
 	return command
 }
 
+type scrubResult struct {
+	ManifestCID *cid.CID       `json:"manifest_cid,omitempty"`
+	Issues      []scrubFinding `json:"issues"`
+}
+
+func writeScrubReport(path string, data scrubResult, integrityErr error) error {
+	return publishScrubReport(path, func(writer io.Writer) error {
+		if integrityErr != nil {
+			return WriteJSONError(writer, integrityErr)
+		}
+		return WriteJSONSuccess(writer, scrubCommandName, data)
+	})
+}
+
+func publishScrubReport(path string, write func(io.Writer) error) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), scrubReportTempPattern)
+	if err != nil {
+		return fmt.Errorf("create temporary scrub report for %q: %w", path, err)
+	}
+	defer os.Remove(temp.Name())
+	defer temp.Close()
+
+	if err := write(temp); err != nil {
+		return fmt.Errorf("write scrub report %q: %w", path, err)
+	}
+	if err := syncAndCloseTempFile(temp, scrubReportLabel); err != nil {
+		return err
+	}
+	if err := os.Link(temp.Name(), path); err != nil {
+		return fmt.Errorf("publish scrub report %q: %w", path, err)
+	}
+	return nil
+}
+
 // scrubAllChunks stages diagnostics on disk so neither healthy repositories nor
 // arbitrarily many findings require repository-sized heap allocations.
 func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err error) {
@@ -253,38 +287,4 @@ func cleanupScrubFindings(file *os.File) error {
 		err = errors.Join(err, fmt.Errorf("remove temporary scrub findings: %w", removeErr))
 	}
 	return err
-}
-
-type scrubResult struct {
-	ManifestCID *cid.CID       `json:"manifest_cid,omitempty"`
-	Issues      []scrubFinding `json:"issues"`
-}
-
-func writeScrubReport(path string, data scrubResult, integrityErr error) error {
-	return publishScrubReport(path, func(writer io.Writer) error {
-		if integrityErr != nil {
-			return WriteJSONError(writer, integrityErr)
-		}
-		return WriteJSONSuccess(writer, scrubCommandName, data)
-	})
-}
-
-func publishScrubReport(path string, write func(io.Writer) error) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), scrubReportTempPattern)
-	if err != nil {
-		return fmt.Errorf("create temporary scrub report for %q: %w", path, err)
-	}
-	defer os.Remove(temp.Name())
-	defer temp.Close()
-
-	if err := write(temp); err != nil {
-		return fmt.Errorf("write scrub report %q: %w", path, err)
-	}
-	if err := syncAndCloseTempFile(temp, scrubReportLabel); err != nil {
-		return err
-	}
-	if err := os.Link(temp.Name(), path); err != nil {
-		return fmt.Errorf("publish scrub report %q: %w", path, err)
-	}
-	return nil
 }

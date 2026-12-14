@@ -65,6 +65,17 @@ func Execute() error {
 	root := newRootCommand(app)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	resetDone := make(chan struct{})
+	defer close(resetDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			// Restore default signal behavior after the first signal so a
+			// second Ctrl-C/SIGTERM can terminate blocked non-context-aware I/O.
+			stop()
+		case <-resetDone:
+		}
+	}()
 	err := root.ExecuteContext(ctx)
 	if err != nil && app.jsonOutput && !IsJSONError(err) {
 		if writeErr := WriteJSONError(root.ErrOrStderr(), err); writeErr != nil {
