@@ -6,24 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"syscall"
 
 	"github.com/dgraph-io/badger/v4"
 )
 
 type Badger struct {
-	db        *badger.DB
-	directory string
+	db            *badger.DB
+	directory     string
+	directoryLock *directoryLock
 }
 
 func NewBadger(path string) (*Badger, error) {
-	opts := badger.DefaultOptions(path).WithSyncWrites(true)
+	lock, err := acquireDirectoryLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: storage directory %q: %w", ErrAlreadyInUse, path, err)
+	}
+	opts := badger.DefaultOptions(path).WithSyncWrites(true).WithBypassLockGuard(true)
 	opts.Logger = nil // suppress verbose logs during normal ops
-	b := &Badger{directory: path}
+	b := &Badger{directory: path, directoryLock: lock}
 	db, err := badger.Open(opts)
 	if err != nil {
-		return nil, b.translateError(err)
+		releaseErr := b.releaseDirectoryLock()
+		translated := b.translateError(err)
+		if releaseErr != nil {
+			translated = errors.Join(translated, fmt.Errorf("release storage directory lock: %w", releaseErr))
+		}
+		return nil, translated
 	}
 
 	b.db = db
@@ -237,7 +246,24 @@ func (b *Badger) Restore(ctx context.Context, r io.Reader) error {
 }
 
 func (b *Badger) Close() error {
-	return b.translateError(b.db.Close())
+	dbErr := b.db.Close()
+	lockErr := b.releaseDirectoryLock()
+	if lockErr != nil {
+		if dbErr != nil {
+			return errors.Join(b.translateError(dbErr), fmt.Errorf("release storage directory lock: %w", lockErr))
+		}
+		return fmt.Errorf("release storage directory lock: %w", lockErr)
+	}
+	return b.translateError(dbErr)
+}
+
+func (b *Badger) releaseDirectoryLock() error {
+	if b.directoryLock == nil {
+		return nil
+	}
+	lock := b.directoryLock
+	b.directoryLock = nil
+	return lock.Close()
 }
 
 func (b *Badger) translateError(err error) error {
@@ -255,26 +281,9 @@ func (b *Badger) translateError(err error) error {
 			return fmt.Errorf("%w: %w", ErrNoSpace, err)
 		}
 		return fmt.Errorf("%w in storage directory %q: %w", ErrNoSpace, b.directory, err)
-	case isDirectoryLockError(err):
-		if b.directory == "" {
-			return errors.Join(fmt.Errorf("%w", ErrAlreadyInUse), err)
-		}
-		return errors.Join(fmt.Errorf("%w: storage directory %q", ErrAlreadyInUse, b.directory), err)
 	default:
 		return err
 	}
-}
-
-func isDirectoryLockError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-		return true
-	}
-	message := err.Error()
-	return strings.Contains(message, "Cannot acquire directory lock") &&
-		strings.Contains(message, "Another process is using this Badger database")
 }
 
 type contextWriter struct {
