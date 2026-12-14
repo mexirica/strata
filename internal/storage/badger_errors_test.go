@@ -26,6 +26,7 @@ func TestBadger_TranslateNoSpace(t *testing.T) {
 		{name: "unrelated", err: unrelated, directory: "/repo"},
 		{name: "backend discarded cause", err: errors.New("DB.Close err: no space left on device"), directory: "/repo"},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &Badger{directory: tc.directory}
@@ -49,5 +50,24 @@ func TestBadger_TranslateNoSpace(t *testing.T) {
 				t.Fatalf("invented storage directory: %v", err)
 			}
 		})
+	}
+}
+
+func TestBadger_TranslateDirectoryLock(t *testing.T) {
+	for _, original := range []error{
+		errors.New("Cannot acquire directory lock on \"/repo\".  Another process is using this Badger database."),
+		syscall.EWOULDBLOCK,
+	} {
+		b := &Badger{directory: "/repo"}
+		err := b.translateError(original)
+		if !errors.Is(err, ErrAlreadyInUse) {
+			t.Fatalf("translateError returned %v, want ErrAlreadyInUse", err)
+		}
+		if !errors.Is(err, original) {
+			t.Fatalf("translateError lost original cause: %v", err)
+		}
+		if !strings.Contains(err.Error(), `storage directory "/repo"`) {
+			t.Fatalf("translateError lost storage directory: %v", err)
+		}
 	}
 }

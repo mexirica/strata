@@ -29,7 +29,10 @@ const (
 	manifestOverflowReserve = manifestFixedSize
 )
 
-var ErrInvalidConfig = errors.New("invalid repository config")
+var (
+	ErrInvalidConfig = errors.New("invalid repository config")
+	ErrAlreadyInUse  = errors.New("repository is already in use")
+)
 
 // RestoreIntegrityError reports integrity failures found by the post-restore scrub.
 type RestoreIntegrityError struct {
@@ -109,6 +112,10 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 
 	db, err := storage.NewBadger(config.DataDir)
 	if err != nil {
+		if errors.Is(err, storage.ErrAlreadyInUse) {
+			return nil, fmt.Errorf("%w: repository data directory %q is already in use; stop the other process and retry: %w",
+				ErrAlreadyInUse, config.DataDir, err)
+		}
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
 	closeOnError := func(err error) (*Repository, error) {
