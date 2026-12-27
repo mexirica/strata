@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 
 	"github.com/mexirica/strata/internal/content/cas"
 	"github.com/mexirica/strata/internal/content/chunker"
 	"github.com/mexirica/strata/internal/content/hasher"
 	"github.com/mexirica/strata/internal/file"
+	"github.com/mexirica/strata/internal/progress"
 )
 
 func setupFileService(t *testing.T) (*file.FileService, *file.ManifestStore) {
@@ -93,6 +95,62 @@ func TestFileService_StoreAndRetrieve_Roundtrip(t *testing.T) {
 	}
 	if manifestID2 != manifestID {
 		t.Error("identical manifests must have the same CID")
+	}
+}
+
+func TestFileService_ProgressEvents(t *testing.T) {
+	fs, _ := setupFileService(t)
+	ctx := context.Background()
+	payload := bytes.Repeat([]byte("progress"), 80*1024)
+	var events []progress.Event
+	var mu sync.Mutex
+	report := func(event progress.Event) error {
+		mu.Lock()
+		events = append(events, event)
+		mu.Unlock()
+		return nil
+	}
+	manifestID, err := fs.StoreWithProgress(ctx, "progress.bin", bytes.NewReader(payload), report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	storeEvents := append([]progress.Event(nil), events...)
+	events = nil
+	mu.Unlock()
+	if len(storeEvents) < 2 {
+		t.Fatalf("store events = %+v", storeEvents)
+	}
+	lastStore := storeEvents[len(storeEvents)-1]
+	if lastStore.Operation != "add" || lastStore.Phase != "manifest" || lastStore.BytesProcessed != int64(len(payload)) ||
+		lastStore.ChunksProcessed == 0 || lastStore.ManifestsProcessed != 1 {
+		t.Fatalf("final store event = %+v", lastStore)
+	}
+
+	reader, manifest, err := fs.RetrieveWithProgress(ctx, manifestID, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("retrieved data differs")
+	}
+	mu.Lock()
+	retrieveEvents := append([]progress.Event(nil), events...)
+	mu.Unlock()
+	if len(retrieveEvents) != len(manifest.Chunks)+1 {
+		t.Fatalf("retrieve emitted %d events for %d chunks", len(retrieveEvents), len(manifest.Chunks))
+	}
+	lastRetrieve := retrieveEvents[len(retrieveEvents)-1]
+	if lastRetrieve.Operation != "get" || lastRetrieve.BytesProcessed != int64(len(payload)) ||
+		lastRetrieve.ChunksProcessed != int64(len(manifest.Chunks)) || lastRetrieve.TotalBytes != int64(len(payload)) {
+		t.Fatalf("final retrieve event = %+v", lastRetrieve)
 	}
 }
 

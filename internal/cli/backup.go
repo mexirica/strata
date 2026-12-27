@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +26,12 @@ func (a *application) backupCommand() *cobra.Command {
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			destination := getBackupDestination(args[0])
-			sumHex, err := a.runBackup(cmd.Context(), destination)
+			var sumHex string
+			err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				var err error
+				sumHex, err = a.runBackupWithProgress(cmd.Context(), destination, reporter)
+				return err
+			})
 			if err != nil {
 				return err
 			}
@@ -39,6 +45,10 @@ func (a *application) backupCommand() *cobra.Command {
 }
 
 func (a *application) runBackup(ctx context.Context, destination string) (string, error) {
+	return a.runBackupWithProgress(ctx, destination, nil)
+}
+
+func (a *application) runBackupWithProgress(ctx context.Context, destination string, reporter progress.Reporter) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -59,7 +69,7 @@ func (a *application) runBackup(ctx context.Context, destination string) (string
 	backupTmpPath := backupTmp.Name()
 	defer os.Remove(backupTmpPath)
 
-	sumHex, err := a.writeBackupTemp(ctx, backupTmp)
+	sumHex, err := a.writeBackupTempWithProgress(ctx, backupTmp, reporter)
 	if err != nil {
 		return "", err
 	}
@@ -83,11 +93,15 @@ func (a *application) runBackup(ctx context.Context, destination string) (string
 }
 
 func (a *application) writeBackupTemp(ctx context.Context, backupTmp *os.File) (string, error) {
+	return a.writeBackupTempWithProgress(ctx, backupTmp, nil)
+}
+
+func (a *application) writeBackupTempWithProgress(ctx context.Context, backupTmp *os.File, reporter progress.Reporter) (string, error) {
 	hash := sha256.New()
 	writer := io.MultiWriter(backupTmp, hash)
 
 	if err := a.withRepository(ctx, func(n *repository.Repository) error {
-		if err := n.Backup(ctx, writer); err != nil {
+		if err := n.BackupWithProgress(ctx, writer, reporter); err != nil {
 			return fmt.Errorf("run backup: %w", err)
 		}
 		return syncAndCloseTempFile(backupTmp, "backup")

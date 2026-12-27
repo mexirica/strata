@@ -9,6 +9,7 @@ import (
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/file"
 	"github.com/mexirica/strata/internal/maintenance"
+	"github.com/mexirica/strata/internal/progress"
 )
 
 const (
@@ -49,6 +50,12 @@ func releaseSlot(slots chan struct{}) {
 }
 
 func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (cid.CID, error) {
+	return r.StoreWithProgress(ctx, name, reader, nil)
+}
+
+// StoreWithProgress stores a file and reports progress without changing the
+// publication or chunk-buffer ownership contract of Store.
+func (r *Repository) StoreWithProgress(ctx context.Context, name string, reader io.Reader, reporter progress.Reporter) (cid.CID, error) {
 	if reader == nil {
 		return cid.CID{}, file.ErrNilReader
 	}
@@ -76,18 +83,23 @@ func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (
 			r.addIngestionBytes(n)
 		},
 	}
-	return r.files.Store(ctx, name, countedReader)
+	return r.files.StoreWithProgress(ctx, name, countedReader, reporter)
 }
 
 // Retrieve holds a shared repository lock until EOF, a terminal read error,
 // or Close. Callers may stop early only by calling Close.
 func (r *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.ReadCloser, *file.FileManifest, error) {
+	return r.RetrieveWithProgress(ctx, manifestCID, nil)
+}
+
+// RetrieveWithProgress reports verified bytes streamed to the returned reader.
+func (r *Repository) RetrieveWithProgress(ctx context.Context, manifestCID cid.CID, reporter progress.Reporter) (io.ReadCloser, *file.FileManifest, error) {
 	endOperation, err := r.beginOperation(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	r.mu.RLock()
-	reader, manifest, err := r.files.Retrieve(ctx, manifestCID)
+	reader, manifest, err := r.files.RetrieveWithProgress(ctx, manifestCID, reporter)
 	if err != nil {
 		r.mu.RUnlock()
 		endOperation()
@@ -119,6 +131,11 @@ func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]fil
 }
 
 func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
+	return r.RunGCWithProgress(ctx, dryRun, nil)
+}
+
+// RunGCWithProgress reports marking and sweep work while preserving dry-run semantics.
+func (r *Repository) RunGCWithProgress(ctx context.Context, dryRun bool, reporter progress.Reporter) (maintenance.GCReport, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.GCReport{}, err
 	}
@@ -133,7 +150,7 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	started := time.Now()
-	report, err := r.gc.Run(ctx, dryRun)
+	report, err := r.gc.RunWithProgress(ctx, dryRun, reporter)
 	if !dryRun {
 		err = r.recordMaintenance(ctx, "gc", started, false, err)
 	}
@@ -141,6 +158,11 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
+	return r.ScrubWithProgress(ctx, nil)
+}
+
+// ScrubWithProgress reports manifests and referenced chunks as they are checked.
+func (r *Repository) ScrubWithProgress(ctx context.Context, reporter progress.Reporter) ([]maintenance.ScrubIssue, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
@@ -155,13 +177,18 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	started := time.Now()
-	issues, err := r.scrubber.Run(ctx)
+	issues, err := r.scrubber.RunWithProgress(ctx, reporter)
 	return issues, r.recordMaintenance(ctx, scrubName, started, len(issues) != 0, err)
 }
 
 // ScrubAllChunks streams findings under the exclusive scrub lock. The callback
 // runs while the lock is held and must not call repository operations.
 func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
+	return r.ScrubAllChunksWithProgress(ctx, emit, nil)
+}
+
+// ScrubAllChunksWithProgress reports manifest and physical-chunk verification.
+func (r *Repository) ScrubAllChunksWithProgress(ctx context.Context, emit func(maintenance.ScrubIssue) error, reporter progress.Reporter) (maintenance.ScrubReport, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.ScrubReport{}, err
 	}
@@ -176,13 +203,18 @@ func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.S
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	started := time.Now()
-	report, err := r.scrubber.RunAllChunks(ctx, emit)
+	report, err := r.scrubber.RunAllChunksWithProgress(ctx, emit, reporter)
 	return report, r.recordMaintenance(ctx, scrubName, started, report.Issues != 0, err)
 }
 
 // ScrubManifest checks one manifest and its referenced chunks under the same
 // exclusive lock as Scrub.
 func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
+	return r.ScrubManifestWithProgress(ctx, manifestCID, nil)
+}
+
+// ScrubManifestWithProgress reports checks performed for one manifest.
+func (r *Repository) ScrubManifestWithProgress(ctx context.Context, manifestCID cid.CID, reporter progress.Reporter) ([]maintenance.ScrubIssue, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
@@ -197,7 +229,7 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	started := time.Now()
-	issues, err := r.scrubber.RunManifest(ctx, manifestCID)
+	issues, err := r.scrubber.RunManifestWithProgress(ctx, manifestCID, reporter)
 	return issues, r.recordMaintenance(ctx, scrubName, started, len(issues) != 0, err)
 }
 
@@ -240,6 +272,11 @@ func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.S
 // Backup uses an exclusive lock to provide one repository-wide temporal
 // snapshot across manifests, chunks, and metadata during stream export.
 func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
+	return r.BackupWithProgress(ctx, writer, nil)
+}
+
+// BackupWithProgress reports bytes written to the backup stream.
+func (r *Repository) BackupWithProgress(ctx context.Context, writer io.Writer, reporter progress.Reporter) error {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return err
 	}
@@ -254,6 +291,31 @@ func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	started := time.Now()
+	if reporter != nil {
+		if err := reporter(progress.Event{Operation: backupName, Phase: "stream"}); err != nil {
+			return r.recordMaintenance(ctx, backupName, started, false, err)
+		}
+		writer = &progressCountingWriter{writer: writer, reporter: reporter}
+	}
 	err = r.storage.Backup(ctx, writer)
 	return r.recordMaintenance(ctx, backupName, started, false, err)
+}
+
+type progressCountingWriter struct {
+	writer   io.Writer
+	reporter progress.Reporter
+	bytes    int64
+}
+
+func (w *progressCountingWriter) Write(data []byte) (int, error) {
+	n, err := w.writer.Write(data)
+	w.bytes += int64(n)
+	if n > 0 {
+		if reportErr := w.reporter(progress.Event{
+			Operation: backupName, Phase: "stream", BytesProcessed: w.bytes,
+		}); reportErr != nil {
+			return n, errors.Join(err, reportErr)
+		}
+	}
+	return n, err
 }

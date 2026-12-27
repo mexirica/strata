@@ -21,6 +21,8 @@ const signalResetAckFDEnv = "STRATA_TEST_SIGNAL_RESET_ACK_FD"
 type application struct {
 	configPath          string
 	jsonOutput          bool
+	quiet               bool
+	noProgress          bool
 	operationLog        bool
 	operationCounts     map[string]operationCount
 	closeRepositoryFunc func(*repository.Repository) error
@@ -43,6 +45,8 @@ func newRootCommand(app *application) *cobra.Command {
 	})
 	root.PersistentFlags().StringVar(&app.configPath, "config", "strata.yaml", "configuration file")
 	root.PersistentFlags().BoolVar(&app.jsonOutput, "json", false, "emit the Strata JSON protocol")
+	root.PersistentFlags().BoolVar(&app.quiet, "quiet", false, "disable progress; keep command results and errors")
+	root.PersistentFlags().BoolVar(&app.noProgress, "no-progress", false, "disable terminal progress display")
 	root.PersistentFlags().BoolVar(&app.operationLog, "operation-log", false, "emit JSON operation logs to stderr for gc, scrub, backup, and restore")
 	root.AddCommand(
 		app.initCommand(),

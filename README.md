@@ -177,6 +177,20 @@ Every command accepts `--config <path>`. The default path is `strata.yaml`.
 Add `--json` to any command for the versioned Strata CLI protocol. The default
 human-readable output remains unchanged.
 
+Long-running `add`, `get`, `gc`, `scrub`, and `backup` operations display
+progress on stderr only while both stdout and stderr are interactive terminals.
+Progress is automatically disabled for JSON output and whenever either stream
+is redirected, so it cannot contaminate pipelines or command results. `--quiet`
+and `--no-progress` both disable progress; command results and errors are still
+emitted. `--no-progress` is intended for callers that want normal command
+results without terminal updates; `--quiet` is a concise alias for suppressing
+progress/status output.
+
+Service operations also expose synchronous, cumulative progress events with
+operation, phase, bytes, chunks, and manifest counters. The CLI currently renders
+those events only in interactive sessions; callbacks may be used by other
+internal consumers without coupling storage services to terminal output.
+
 Successful results are written as one JSON object to stdout:
 
 ```json

@@ -379,6 +379,28 @@ func TestCLI_NoSpaceCloseSuppressesSuccess(t *testing.T) {
 	}
 }
 
+func TestCLI_QuietPreservesCommandResults(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", configPath, "init")
+	input := filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(input, []byte("result remains available"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := executeCommand(t, "--config", configPath, "--quiet", "add", input)
+	if _, err := cid.ParseCID(strings.TrimSpace(output)); err != nil {
+		t.Fatalf("quiet suppressed or corrupted the add result: %q (%v)", output, err)
+	}
+	output = executeCommand(t, "--config", configPath, "--no-progress", "add", input)
+	if _, err := cid.ParseCID(strings.TrimSpace(output)); err != nil {
+		t.Fatalf("no-progress suppressed or corrupted the add result: %q (%v)", output, err)
+	}
+	jsonOutput := executeCommand(t, "--config", configPath, "--quiet", "--json", "gc", "--dry-run")
+	if !strings.Contains(jsonOutput, `"command":"gc"`) {
+		t.Fatalf("quiet suppressed JSON result: %q", jsonOutput)
+	}
+}
+
 func TestCLI_RetainsOperationAndCloseErrors(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "strata.yaml")
 	executeCommand(t, "--config", configPath, "init")

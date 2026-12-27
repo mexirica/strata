@@ -12,6 +12,7 @@ import (
 
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/maintenance"
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
 )
@@ -39,13 +40,15 @@ func (a *application) gcCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report maintenance.GCReport
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				var err error
-				report, err = n.RunGC(cmd.Context(), dryRun)
-				if err != nil {
-					return fmt.Errorf("run garbage collection: %w", err)
-				}
-				return nil
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					var err error
+					report, err = n.RunGCWithProgress(cmd.Context(), dryRun, reporter)
+					if err != nil {
+						return fmt.Errorf("run garbage collection: %w", err)
+					}
+					return nil
+				})
 			}); err != nil {
 				return err
 			}
@@ -101,21 +104,25 @@ func (a *application) scrubCommand() *cobra.Command {
 			}
 
 			if allChunks {
-				return a.scrubAllChunks(cmd, reportPath)
+				return a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+					return a.scrubAllChunks(cmd, reportPath, reporter)
+				})
 			}
 
 			var issues []maintenance.ScrubIssue
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				var err error
-				if target == nil {
-					issues, err = n.Scrub(cmd.Context())
-				} else {
-					issues, err = n.ScrubManifest(cmd.Context(), *target)
-				}
-				if err != nil {
-					return fmt.Errorf("scrub repository: %w", err)
-				}
-				return nil
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					var err error
+					if target == nil {
+						issues, err = n.ScrubWithProgress(cmd.Context(), reporter)
+					} else {
+						issues, err = n.ScrubManifestWithProgress(cmd.Context(), *target, reporter)
+					}
+					if err != nil {
+						return fmt.Errorf("scrub repository: %w", err)
+					}
+					return nil
+				})
 			}); err != nil {
 				return NewIntegrityError(err, issues)
 			}
@@ -187,7 +194,7 @@ func publishScrubReport(path string, write func(io.Writer) error) error {
 
 // scrubAllChunks stages diagnostics on disk so neither healthy repositories nor
 // arbitrarily many findings require repository-sized heap allocations.
-func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err error) {
+func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string, reporter progress.Reporter) (err error) {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -213,7 +220,7 @@ func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err
 	var jsonSize, textSize int64
 	scanErr := a.withRepository(ctx, func(repo *repository.Repository) error {
 		var err error
-		report, err = repo.ScrubAllChunks(ctx, func(issue maintenance.ScrubIssue) error {
+		report, err = repo.ScrubAllChunksWithProgress(ctx, func(issue maintenance.ScrubIssue) error {
 			var jsonWritten, textWritten int
 			if jsonFindings != nil {
 				data, err := json.Marshal(newScrubFinding(issue))
@@ -239,7 +246,7 @@ func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err
 			jsonSize += int64(jsonWritten)
 			textSize += int64(textWritten)
 			return nil
-		})
+		}, reporter)
 		if err != nil {
 			return fmt.Errorf("scrub repository: %w", err)
 		}
