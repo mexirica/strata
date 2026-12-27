@@ -109,6 +109,14 @@ removed on every exit path; staging failures leave stdout empty.
 
 ## Storage Inspection and Content Similarity
 
+`Repository.Info` uses the same exclusive lock and inspector index but skips
+ranking. It combines verified manifest/chunk totals with immutable repository
+metadata, effective configuration, allocated storage-file bytes, available
+filesystem bytes, and optional maintenance history. CLI `info` uses
+`repository.OpenReadOnly`, retaining directory-lock exclusion without creating
+or changing database files. Output is emitted only after successful repository
+close. The temporary inspection index remains outside the repository.
+
 Inspector construction requires both the chunk and manifest stores and a
 positive page size. Invalid setup returns `maintenance.ErrInvalidConfig`
 without starting a scan.
@@ -162,7 +170,7 @@ work; a failed deletion does not increment `ChunksDeleted`.
 
 ## Scrub
 
-Scrub is a read-only diagnostic pass:
+Scrub is a non-repairing diagnostic pass (the writable facade records its outcome):
 
 1. enumerate manifest keys for a full scan, or fetch only the requested manifest
    by CID for a targeted check;
@@ -192,3 +200,14 @@ Integrity findings do not stop traversal. Storage or cancellation errors stop
 the scan with partial diagnostics. All-chunks findings are streamed to temporary
 files by the CLI rather than kept in memory. Both temporary reachability and
 reporting state are cleaned up on success, failure, or cancellation.
+
+## Maintenance history
+
+The facade records each completed non-dry-run GC, scrub (any mode), and backup
+stream attempt under its existing exclusive lock. History writes use a bounded
+cleanup context so cancellation can still record failure. Recording errors are
+joined with operation errors; already committed work is never rolled back.
+Read-only repository instances skip history writes, and GC dry runs never record.
+Backup records stream completion after export, independently of CLI artifact
+publication. Missing records in existing repositories are valid; malformed or
+unsupported records cause `Info` to fail rather than silently dropping history.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 type lifecycleState int
@@ -14,6 +15,21 @@ const (
 	stateClosed
 )
 
+type lifecycle struct {
+	mu               sync.Mutex
+	cond             *sync.Cond
+	state            lifecycleState
+	activeOperations int
+	shutdownSignal   chan struct{}
+	closedSignal     chan struct{}
+	closeErr         error
+}
+
+type metrics struct {
+	mu       sync.Mutex
+	counters InFlightCounters
+}
+
 func (r *Repository) beginOperation(ctx context.Context) (func(), error) {
 	if ctx == nil {
 		return nil, errors.New("context is nil")
@@ -21,11 +37,11 @@ func (r *Repository) beginOperation(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r.lifecycleMu.Lock()
-	defer r.lifecycleMu.Unlock()
-	switch r.state {
+	r.lifecycle.mu.Lock()
+	defer r.lifecycle.mu.Unlock()
+	switch r.lifecycle.state {
 	case stateAccepting:
-		r.activeOperations++
+		r.lifecycle.activeOperations++
 		return r.endOperation, nil
 	case stateShuttingDown:
 		return nil, ErrShuttingDown
@@ -37,84 +53,84 @@ func (r *Repository) beginOperation(ctx context.Context) (func(), error) {
 }
 
 func (r *Repository) endOperation() {
-	r.lifecycleMu.Lock()
-	r.activeOperations--
-	if r.activeOperations == 0 {
-		r.lifecycleCond.Broadcast()
+	r.lifecycle.mu.Lock()
+	r.lifecycle.activeOperations--
+	if r.lifecycle.activeOperations == 0 {
+		r.lifecycle.cond.Broadcast()
 	}
-	r.lifecycleMu.Unlock()
+	r.lifecycle.mu.Unlock()
 }
 
 func (r *Repository) shutdownAdmissionError() error {
-	r.lifecycleMu.Lock()
-	defer r.lifecycleMu.Unlock()
-	if r.state == stateClosed {
+	r.lifecycle.mu.Lock()
+	defer r.lifecycle.mu.Unlock()
+	if r.lifecycle.state == stateClosed {
 		return ErrClosed
 	}
 	return ErrShuttingDown
 }
 
 func (r *Repository) startShutdownLocked() {
-	if r.state != stateAccepting {
+	if r.lifecycle.state != stateAccepting {
 		return
 	}
-	r.state = stateShuttingDown
-	close(r.shutdownSignal)
+	r.lifecycle.state = stateShuttingDown
+	close(r.lifecycle.shutdownSignal)
 	go r.finishShutdown()
 }
 
 func (r *Repository) finishShutdown() {
-	r.lifecycleMu.Lock()
-	for r.activeOperations > 0 {
-		r.lifecycleCond.Wait()
+	r.lifecycle.mu.Lock()
+	for r.lifecycle.activeOperations > 0 {
+		r.lifecycle.cond.Wait()
 	}
-	r.lifecycleMu.Unlock()
+	r.lifecycle.mu.Unlock()
 
 	closeErr := r.storage.Close()
 
-	r.lifecycleMu.Lock()
-	r.closeErr = closeErr
-	r.state = stateClosed
-	close(r.closedSignal)
-	r.lifecycleMu.Unlock()
+	r.lifecycle.mu.Lock()
+	r.lifecycle.closeErr = closeErr
+	r.lifecycle.state = stateClosed
+	close(r.lifecycle.closedSignal)
+	r.lifecycle.mu.Unlock()
 }
 
 func (r *Repository) beginIngestion() {
-	r.statsMu.Lock()
-	r.stats.Ingestions++
-	r.statsMu.Unlock()
+	r.metrics.mu.Lock()
+	r.metrics.counters.Ingestions++
+	r.metrics.mu.Unlock()
 }
 
 func (r *Repository) endIngestion(readBytes int64) {
-	r.statsMu.Lock()
-	r.stats.Ingestions--
-	r.stats.IngestionBytes -= readBytes
-	r.statsMu.Unlock()
+	r.metrics.mu.Lock()
+	r.metrics.counters.Ingestions--
+	r.metrics.counters.IngestionBytes -= readBytes
+	r.metrics.mu.Unlock()
 }
 
 func (r *Repository) addIngestionBytes(n int) {
-	r.statsMu.Lock()
-	r.stats.IngestionBytes += int64(n)
-	r.statsMu.Unlock()
+	r.metrics.mu.Lock()
+	r.metrics.counters.IngestionBytes += int64(n)
+	r.metrics.mu.Unlock()
 }
 
 func (r *Repository) beginMaintenance() {
-	r.statsMu.Lock()
-	r.stats.Maintenance++
-	r.statsMu.Unlock()
+	r.metrics.mu.Lock()
+	r.metrics.counters.Maintenance++
+	r.metrics.mu.Unlock()
 }
 
 func (r *Repository) endMaintenance() {
-	r.statsMu.Lock()
-	r.stats.Maintenance--
-	r.statsMu.Unlock()
+	r.metrics.mu.Lock()
+	r.metrics.counters.Maintenance--
+	r.metrics.mu.Unlock()
 }
 
 // InFlight reports current operation and byte gauges for observability.
 func (r *Repository) InFlight() InFlightCounters {
-	r.statsMu.Lock()
-	defer r.statsMu.Unlock()
-	return r.stats
+	r.metrics.mu.Lock()
+	defer r.metrics.mu.Unlock()
+	return r.metrics.counters
 }
 
 func (r *Repository) Close() error {
@@ -122,14 +138,14 @@ func (r *Repository) Close() error {
 }
 
 func (r *Repository) Shutdown(ctx context.Context) error {
-	r.lifecycleMu.Lock()
+	r.lifecycle.mu.Lock()
 	r.startShutdownLocked()
-	closed := r.closedSignal
-	r.lifecycleMu.Unlock()
+	closed := r.lifecycle.closedSignal
+	r.lifecycle.mu.Unlock()
 
 	select {
 	case <-closed:
-		return r.closeErr
+		return r.lifecycle.closeErr
 	case <-ctx.Done():
 		return fmt.Errorf("%w: %w", ErrShutdownTimeout, ctx.Err())
 	}

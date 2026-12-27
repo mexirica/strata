@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/file"
 	"github.com/mexirica/strata/internal/maintenance"
+)
+
+const (
+	scrubName  = "scrub"
+	backupName = "backup"
 )
 
 func makeSlotPool(limit int) chan struct{} {
@@ -46,7 +52,7 @@ func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (
 	if reader == nil {
 		return cid.CID{}, file.ErrNilReader
 	}
-	if err := acquireSlot(ctx, r.ingestionSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.ingestionSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return cid.CID{}, err
 	}
 	defer releaseSlot(r.ingestionSlots)
@@ -113,7 +119,7 @@ func (r *Repository) List(ctx context.Context, after *cid.CID, limit int) ([]fil
 }
 
 func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.GCReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -126,11 +132,16 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 	defer r.endMaintenance()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.gc.Run(ctx, dryRun)
+	started := time.Now()
+	report, err := r.gc.Run(ctx, dryRun)
+	if !dryRun {
+		err = r.recordMaintenance(ctx, "gc", started, false, err)
+	}
+	return report, err
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -143,13 +154,15 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 	defer r.endMaintenance()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.scrubber.Run(ctx)
+	started := time.Now()
+	issues, err := r.scrubber.Run(ctx)
+	return issues, r.recordMaintenance(ctx, scrubName, started, len(issues) != 0, err)
 }
 
 // ScrubAllChunks streams findings under the exclusive scrub lock. The callback
 // runs while the lock is held and must not call repository operations.
 func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.ScrubIssue) error) (maintenance.ScrubReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.ScrubReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -162,13 +175,15 @@ func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.S
 	defer r.endMaintenance()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.scrubber.RunAllChunks(ctx, emit)
+	started := time.Now()
+	report, err := r.scrubber.RunAllChunks(ctx, emit)
+	return report, r.recordMaintenance(ctx, scrubName, started, report.Issues != 0, err)
 }
 
 // ScrubManifest checks one manifest and its referenced chunks under the same
 // exclusive lock as Scrub.
 func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]maintenance.ScrubIssue, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -181,12 +196,14 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 	defer r.endMaintenance()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.scrubber.RunManifest(ctx, manifestCID)
+	started := time.Now()
+	issues, err := r.scrubber.RunManifest(ctx, manifestCID)
+	return issues, r.recordMaintenance(ctx, scrubName, started, len(issues) != 0, err)
 }
 
 // Inspect holds an exclusive lock to report on a stable manifest and chunk set.
 func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.InspectionReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -204,7 +221,7 @@ func (r *Repository) Inspect(ctx context.Context) (maintenance.InspectionReport,
 
 // Similarity holds an exclusive lock for consistent name resolution and comparison.
 func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.SimilarityReport, error) {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.SimilarityReport{}, err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -223,7 +240,7 @@ func (r *Repository) Similarity(ctx context.Context, a, b string) (maintenance.S
 // Backup uses an exclusive lock to provide one repository-wide temporal
 // snapshot across manifests, chunks, and metadata during stream export.
 func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
-	if err := acquireSlot(ctx, r.maintenanceSlots, r.shutdownSignal, r.shutdownAdmissionError); err != nil {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return err
 	}
 	defer releaseSlot(r.maintenanceSlots)
@@ -236,5 +253,7 @@ func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
 	defer r.endMaintenance()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.storage.Backup(ctx, writer)
+	started := time.Now()
+	err = r.storage.Backup(ctx, writer)
+	return r.recordMaintenance(ctx, backupName, started, false, err)
 }

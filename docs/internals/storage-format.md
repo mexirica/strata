@@ -139,6 +139,29 @@ Logical objects are separated by ASCII prefixes followed by binary CIDs:
 | Chunk | `chunk:` + 34 CID bytes | 40 bytes |
 | Manifest | `manifest:` + 34 CID bytes | 43 bytes |
 
+### Optional maintenance history
+
+The additive keys `repository:maintenance:gc`, `repository:maintenance:scrub`,
+and `repository:maintenance:backup` store only the latest completed attempt of
+each operation. They are not content-addressed, reachability roots, or part of
+immutable `repository:metadata`. Existing repositories remain readable without
+them; existing prefix scans ignore them. No migration or format-version change
+is required, and older builds ignore these keys. Backup includes records present
+at its snapshot point, not its own subsequently recorded outcome.
+
+Version 1 is canonical JSON in this field order:
+
+```json
+{"version":1,"started_at":"2026-09-24T12:00:00Z","completed_at":"2026-09-24T12:01:00Z","outcome":"success"}
+```
+
+Timestamps are nonzero UTC times, with completion not before start. Outcomes are
+`success`, `failure`, or `findings` (a completed scrub with integrity findings).
+Unknown versions, malformed JSON, invalid timestamps, and unknown outcomes fail
+`info` as corrupt metadata; absent keys are reported as unavailable. Each record
+replacement is one atomic storage write. Records contain no paths, content names,
+or error messages. They do not assert artifact publication or repository health.
+
 Prefix scans are lexicographically ordered by the binary CID suffix. Pagination
 cursors contain the last CID returned and are exclusive on the next page.
 

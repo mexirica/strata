@@ -159,6 +159,7 @@ strata gc
 | `strata add <file>` | Store a file and print its manifest CID |
 | `strata get <cid> <destination>` | Restore a file to the destination path |
 | `strata list` | List manifest CIDs, human-readable sizes, and file names |
+| `strata info` | Show repository configuration, capacity, deduplication, and latest maintenance attempts |
 | `strata remove <cid>` | Remove a file manifest |
 | `strata backup <destination>` | Create a consistent, checksummed repository backup |
 | `strata restore <backup> <data-dir>` | Validate and restore a backup into a data directory |
@@ -214,6 +215,41 @@ Additive fields may be introduced within the same schema version. Removing or
 changing an existing field requires a new schema version. These rules apply only
 to CLI JSON and do not change persisted CID,
 manifest, metadata, or Badger formats.
+
+### Repository information
+
+```bash
+strata info
+strata info --json
+```
+
+`info` opens an existing repository in read-only mode and reports its format
+versions, creation timestamp, effective invocation configuration, and persisted
+chunking policy. It verifies and counts manifests and chunks under an exclusive
+repository lock. Scans are paginated and use a temporary disk-backed index outside
+the repository, rather than repository-sized in-memory maps.
+
+`logical_bytes` is the sum of file sizes across stored manifests. `unique_bytes`
+is the sum of stored chunk payload sizes, including orphans. `deduplication_ratio`
+is `logical_bytes / unique_bytes`; it is JSON `null` (human-readable `n/a`) when
+unique bytes are zero. Repeated chunks within and across files are counted once
+in unique bytes. Physical space is allocated regular-file storage in the flat
+Badger data directory, including database overhead, not just chunk payloads.
+Available space is filesystem space available to the current user. All space
+and size fields use bytes (`B` in human output). Physical space need not shrink
+immediately after GC.
+
+Latest GC, scrub, and backup-stream attempts have UTC start/completion timestamps
+and `success`, `failure`, or `findings` outcomes. Missing history is JSON `null`
+or human-readable `unavailable`; older repositories have no history until a new
+attempt completes. GC dry runs never update history. Scrub does not repair data,
+but records its outcome; targeted and all-chunk scans share the latest scrub
+record. Backup history describes stream export, not later CLI artifact/checksum
+publication, and the stream contains history from before that export. Failed
+history writes are reported and do not undo already completed work. Abrupt
+process termination may leave the previous record. `info` itself never updates
+history, creates a missing repository, or rewrites database files; repositories
+requiring write recovery must first be opened normally.
 
 ### Storage inspection and content similarity
 

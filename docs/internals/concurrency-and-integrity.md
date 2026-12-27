@@ -16,6 +16,7 @@ content-level verification in the manifest and CAS stores.
 | Scrub (manifest scan, single manifest, or all chunks) | Exclusive | For the complete inspection |
 | Backup | Exclusive | For the complete backup stream |
 | Inspect and similarity | Exclusive | For name resolution, scanning, and report calculation |
+| Info | Exclusive | For verified totals, space measurements, and history reads |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
 | Shutdown / Close | Lifecycle state gate | Until in-flight operations drain and Badger closes |
 
@@ -24,12 +25,24 @@ cannot overlap any facade operation. This stabilizes the manifest set and
 reachability for the complete scan and prevents stores or deletes from changing
 the inspected set.
 
+Non-dry-run GC, scrub, and backup stream export also atomically update optional
+latest-attempt metadata while holding their exclusive locks. Scrub remains
+non-repairing but is no longer a completely write-free facade operation on a
+writable repository. GC dry runs and read-only repository instances do not write
+history. History failures propagate without undoing completed operations. CLI
+`info` opens Badger read-only, retaining process exclusion but never creating or
+rewriting repository files.
+
 Store admission is separately limited by `max_concurrent_ingestions`, and
 maintenance admission is separately limited by `max_concurrent_maintenance`.
 Waiting for either slot is context-cancellable. These admission limits bound
 in-flight write pressure before repository locks are acquired.
 
 Repository lifecycle has three states: accepting, shutting down, and closed.
+Its mutex, condition variable, active-operation count, shutdown signals, and
+close result are grouped in the private `lifecycle` struct. Operation
+gauges and their independent mutex live in `metrics`. Both are owned
+by `Repository`; this grouping does not change locking or lifecycle behavior.
 When shutdown starts, new operations are rejected with `repository.ErrShuttingDown`.
 `Shutdown(ctx)` then drains active operations and closes Badger exactly once;
 if `ctx` expires first, it returns `repository.ErrShutdownTimeout` (wrapping
