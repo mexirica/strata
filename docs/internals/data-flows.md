@@ -98,6 +98,11 @@ or a terminal read error. Callers must still close it when stopping before EOF;
 closing is idempotent and also cancels and releases resources exactly once.
 `RetrieveWithProgress` reports only verified chunks delivered through the stream,
 including the manifest's declared total byte size.
+The CLI restores to the manifest's stored filename under the requested directory
+(the current directory by default). It rejects manifest names that are not safe
+single path components; `--output` explicitly selects a different destination.
+Output remains staged beside the destination and is renamed only after the
+verified stream has been fully read.
 
 Progress callbacks use `internal/progress.Event`, a cumulative snapshot scoped to
 one operation. Callbacks run synchronously in the operation and may abort it by
