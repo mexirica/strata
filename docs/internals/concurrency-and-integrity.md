@@ -54,6 +54,14 @@ A retrieval reader releases automatically at EOF or a terminal read or context
 error. Callers must still close it when stopping early. A reader that is
 abandoned before EOF can block garbage collection and shutdown completion.
 
+Progress reporter callbacks run synchronously while their repository operation
+holds its shared or exclusive lock. They must not call back into `Repository`:
+another operation may wait for the lock held by the reporting operation.
+`RetrieveWithProgress` invokes its initial event on the caller and later events
+on the producer goroutine; its shared lock remains held until the returned reader
+is closed. A retrieval reporter must not close that reader, because `Close`
+waits for the producer goroutine to finish.
+
 ## Atomicity Boundaries
 
 The atomic unit is one storage operation, not one file:

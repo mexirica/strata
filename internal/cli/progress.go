@@ -30,17 +30,23 @@ type progressRenderer struct {
 }
 
 func (a *application) runWithProgress(cmd *cobra.Command, operation func(progress.Reporter) error) (err error) {
-	stderr, ok := cmd.ErrOrStderr().(*os.File)
-	if !ok || !term.IsTerminal(int(stderr.Fd())) || a.jsonOutput || a.quiet || a.noProgress {
-		return operation(nil)
-	}
-	stdout, ok := cmd.OutOrStdout().(*os.File)
-	if !ok || !term.IsTerminal(int(stdout.Fd())) {
+	stderr, stderrIsFile := cmd.ErrOrStderr().(*os.File)
+	stdout, stdoutIsFile := cmd.OutOrStdout().(*os.File)
+	stderrIsTerminal := stderrIsFile && a.isTerminal(int(stderr.Fd()))
+	stdoutIsTerminal := stdoutIsFile && a.isTerminal(int(stdout.Fd()))
+	if !stderrIsTerminal || !stdoutIsTerminal || a.jsonOutput || a.quiet || a.noProgress {
 		return operation(nil)
 	}
 	renderer := &progressRenderer{writer: stderr}
 	defer func() { err = errors.Join(err, renderer.Close()) }()
 	return operation(renderer.Report)
+}
+
+func (a *application) isTerminal(fd int) bool {
+	if a.terminalCheck != nil {
+		return a.terminalCheck(fd)
+	}
+	return term.IsTerminal(fd)
 }
 
 func (r *progressRenderer) Report(event progress.Event) error {

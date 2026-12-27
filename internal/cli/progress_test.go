@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -40,36 +41,83 @@ func TestProgressRenderer_RendersAndClosesLine(t *testing.T) {
 	}
 }
 
-func TestRunWithProgress_DisablesForRedirectsJSONAndQuiet(t *testing.T) {
+func TestRunWithProgress_GatesInteractiveProgress(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		json             bool
-		quiet            bool
-		noProgress       bool
-		redirectedStdout bool
+		name           string
+		stdoutTerminal bool
+		stderrTerminal bool
+		json           bool
+		quiet          bool
+		noProgress     bool
+		wantEnabled    bool
 	}{
-		{name: "redirected stderr"},
-		{name: "redirected stdout", redirectedStdout: true},
-		{name: "JSON", json: true},
-		{name: "quiet", quiet: true},
-		{name: "no progress", noProgress: true},
+		{name: "interactive control", stdoutTerminal: true, stderrTerminal: true, wantEnabled: true},
+		{name: "redirected stderr", stdoutTerminal: true},
+		{name: "redirected stdout", stderrTerminal: true},
+		{name: "JSON", stdoutTerminal: true, stderrTerminal: true, json: true},
+		{name: "quiet", stdoutTerminal: true, stderrTerminal: true, quiet: true},
+		{name: "no progress", stdoutTerminal: true, stderrTerminal: true, noProgress: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := &application{jsonOutput: tc.json, quiet: tc.quiet, noProgress: tc.noProgress}
-			cmd := &cobra.Command{}
-			var stderr bytes.Buffer
-			cmd.SetErr(&stderr)
-			if tc.redirectedStdout {
-				cmd.SetOut(&bytes.Buffer{})
+			stdout, err := os.CreateTemp(t.TempDir(), "stdout")
+			if err != nil {
+				t.Fatal(err)
 			}
-			err := app.runWithProgress(cmd, func(reporter progress.Reporter) error {
+			defer stdout.Close()
+			stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+
+			terminalStates := map[uintptr]bool{
+				stdout.Fd(): tc.stdoutTerminal,
+				stderr.Fd(): tc.stderrTerminal,
+			}
+			checked := make(map[int]int)
+			app := &application{
+				jsonOutput: tc.json,
+				quiet:      tc.quiet,
+				noProgress: tc.noProgress,
+				terminalCheck: func(fd int) bool {
+					checked[fd]++
+					return terminalStates[uintptr(fd)]
+				},
+			}
+			cmd := &cobra.Command{}
+			cmd.SetOut(stdout)
+			cmd.SetErr(stderr)
+			err = app.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				if gotEnabled := reporter != nil; gotEnabled != tc.wantEnabled {
+					t.Fatalf("reporter enabled = %t, want %t", gotEnabled, tc.wantEnabled)
+				}
 				if reporter != nil {
-					t.Fatal("progress reporter enabled when it should be disabled")
+					return reporter(progress.Event{Operation: "get", Phase: "stream"})
 				}
 				return context.Canceled
 			})
-			if !errors.Is(err, context.Canceled) || stderr.Len() != 0 {
-				t.Fatalf("error=%v stderr=%q", err, stderr.String())
+			if tc.wantEnabled {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, context.Canceled) {
+				t.Fatalf("disabled progress changed operation error: %v", err)
+			}
+			if checked[int(stdout.Fd())] != 1 || checked[int(stderr.Fd())] != 1 {
+				t.Fatalf("terminal checks = %v; want both streams checked", checked)
+			}
+			if err := stderr.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stderr.Seek(0, 0); err != nil {
+				t.Fatal(err)
+			}
+			output, err := os.ReadFile(stderr.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotOutput := len(output) != 0; gotOutput != tc.wantEnabled {
+				t.Fatalf("progress output present = %t, want %t", gotOutput, tc.wantEnabled)
 			}
 		})
 	}

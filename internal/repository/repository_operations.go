@@ -54,7 +54,9 @@ func (r *Repository) Store(ctx context.Context, name string, reader io.Reader) (
 }
 
 // StoreWithProgress stores a file and reports progress without changing the
-// publication or chunk-buffer ownership contract of Store.
+// publication or chunk-buffer ownership contract of Store. Reporter callbacks
+// run synchronously while the shared repository lock is held; they must not
+// call Repository operations.
 func (r *Repository) StoreWithProgress(ctx context.Context, name string, reader io.Reader, reporter progress.Reporter) (cid.CID, error) {
 	if reader == nil {
 		return cid.CID{}, file.ErrNilReader
@@ -93,6 +95,10 @@ func (r *Repository) Retrieve(ctx context.Context, manifestCID cid.CID) (io.Read
 }
 
 // RetrieveWithProgress reports verified bytes streamed to the returned reader.
+// Its initial callback runs on the caller; subsequent callbacks run on the
+// producer goroutine while the shared repository lock remains held until the
+// reader is closed. Callbacks must not call Repository operations or Close the
+// retrieval reader, which waits for that producer to finish.
 func (r *Repository) RetrieveWithProgress(ctx context.Context, manifestCID cid.CID, reporter progress.Reporter) (io.ReadCloser, *file.FileManifest, error) {
 	endOperation, err := r.beginOperation(ctx)
 	if err != nil {
@@ -134,7 +140,9 @@ func (r *Repository) RunGC(ctx context.Context, dryRun bool) (maintenance.GCRepo
 	return r.RunGCWithProgress(ctx, dryRun, nil)
 }
 
-// RunGCWithProgress reports marking and sweep work while preserving dry-run semantics.
+// RunGCWithProgress reports marking and sweep work while preserving dry-run
+// semantics. Reporter callbacks run synchronously under the exclusive
+// repository lock and must not call Repository operations.
 func (r *Repository) RunGCWithProgress(ctx context.Context, dryRun bool, reporter progress.Reporter) (maintenance.GCReport, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.GCReport{}, err
@@ -162,6 +170,8 @@ func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error
 }
 
 // ScrubWithProgress reports manifests and referenced chunks as they are checked.
+// Reporter callbacks run synchronously under the exclusive repository lock and
+// must not call Repository operations.
 func (r *Repository) ScrubWithProgress(ctx context.Context, reporter progress.Reporter) ([]maintenance.ScrubIssue, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
@@ -188,6 +198,8 @@ func (r *Repository) ScrubAllChunks(ctx context.Context, emit func(maintenance.S
 }
 
 // ScrubAllChunksWithProgress reports manifest and physical-chunk verification.
+// Both callbacks run synchronously under the exclusive repository lock and
+// must not call Repository operations.
 func (r *Repository) ScrubAllChunksWithProgress(ctx context.Context, emit func(maintenance.ScrubIssue) error, reporter progress.Reporter) (maintenance.ScrubReport, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return maintenance.ScrubReport{}, err
@@ -214,6 +226,8 @@ func (r *Repository) ScrubManifest(ctx context.Context, manifestCID cid.CID) ([]
 }
 
 // ScrubManifestWithProgress reports checks performed for one manifest.
+// Reporter callbacks run synchronously under the exclusive repository lock and
+// must not call Repository operations.
 func (r *Repository) ScrubManifestWithProgress(ctx context.Context, manifestCID cid.CID, reporter progress.Reporter) ([]maintenance.ScrubIssue, error) {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return nil, err
@@ -275,7 +289,9 @@ func (r *Repository) Backup(ctx context.Context, writer io.Writer) error {
 	return r.BackupWithProgress(ctx, writer, nil)
 }
 
-// BackupWithProgress reports bytes written to the backup stream.
+// BackupWithProgress reports bytes written to the backup stream. Reporter
+// callbacks run synchronously under the exclusive repository lock and must not
+// call Repository operations.
 func (r *Repository) BackupWithProgress(ctx context.Context, writer io.Writer, reporter progress.Reporter) error {
 	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
 		return err

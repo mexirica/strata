@@ -26,6 +26,7 @@ type application struct {
 	operationLog        bool
 	operationCounts     map[string]operationCount
 	closeRepositoryFunc func(*repository.Repository) error
+	terminalCheck       func(int) bool
 }
 
 // NewRootCommand constructs an independent CLI command tree.
