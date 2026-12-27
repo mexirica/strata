@@ -58,17 +58,13 @@ type Repository struct {
 	gc               *maintenance.GarbageCollector
 	scrubber         *maintenance.Scrubber
 	inspector        *maintenance.Inspector
+	config           Config
+	metadata         metadata.Metadata
+	readOnly         bool
 	ingestionSlots   chan struct{}
 	maintenanceSlots chan struct{}
-	lifecycleMu      sync.Mutex
-	lifecycleCond    *sync.Cond
-	state            lifecycleState
-	activeOperations int
-	shutdownSignal   chan struct{}
-	closedSignal     chan struct{}
-	statsMu          sync.Mutex
-	stats            InFlightCounters
-	closeErr         error
+	lifecycle        lifecycle
+	metrics          metrics
 }
 
 // InFlightCounters reports current repository operation gauges for observability.
@@ -94,7 +90,7 @@ func Init(ctx context.Context, config InitConfig) (*Repository, error) {
 		NormalSize: config.Chunking.NormalSize,
 		MaxSize:    config.Chunking.MaxSize,
 	})
-	return open(ctx, config.Config, &repoMetadata)
+	return open(ctx, config.Config, &repoMetadata, false)
 }
 
 // Open requires existing metadata and uses its chunking policy, not process
@@ -104,16 +100,30 @@ func Open(ctx context.Context, config Config) (*Repository, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
-	return open(ctx, config, nil)
+	return open(ctx, config, nil, false)
 }
 
-func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Repository, error) {
+// OpenReadOnly requires an existing repository and never rewrites its files.
+// Recovery requiring writes must be completed through a normal Open first.
+func OpenReadOnly(ctx context.Context, config Config) (*Repository, error) {
+	config = applyDefaults(config)
+	if err := validateConfig(config); err != nil {
+		return nil, err
+	}
+	return open(ctx, config, nil, true)
+}
+
+func open(ctx context.Context, config Config, candidate *metadata.Metadata, readOnly bool) (*Repository, error) {
 	contentHasher, err := hasher.ForAlgorithm(config.HashAlgorithm)
 	if err != nil {
 		return nil, fmt.Errorf("create hasher: %w", err)
 	}
 
-	db, err := storage.NewBadger(config.DataDir)
+	openStorage := storage.NewBadger
+	if readOnly {
+		openStorage = storage.NewReadOnlyBadger
+	}
+	db, err := openStorage(config.DataDir)
 	if err != nil {
 		if errors.Is(err, storage.ErrAlreadyInUse) {
 			return nil, fmt.Errorf("%w: repository data directory %q is already in use; stop the other process and retry: %w",
@@ -142,13 +152,18 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata) (*Re
 
 	repo := &Repository{
 		storage:          db,
+		config:           config,
+		metadata:         storedMetadata,
+		readOnly:         readOnly,
 		ingestionSlots:   makeSlotPool(config.MaxConcurrentIngestions),
 		maintenanceSlots: makeSlotPool(config.MaxConcurrentMaintenance),
-		state:            stateAccepting,
-		shutdownSignal:   make(chan struct{}),
-		closedSignal:     make(chan struct{}),
+		lifecycle: lifecycle{
+			state:          stateAccepting,
+			shutdownSignal: make(chan struct{}),
+			closedSignal:   make(chan struct{}),
+		},
 	}
-	repo.lifecycleCond = sync.NewCond(&repo.lifecycleMu)
+	repo.lifecycle.cond = sync.NewCond(&repo.lifecycle.mu)
 	if err := repo.buildServices(contentHasher, config, storedMetadata); err != nil {
 		return closeOnError(err)
 	}

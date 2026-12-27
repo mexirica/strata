@@ -50,6 +50,7 @@ func newRootCommand(app *application) *cobra.Command {
 		app.getCommand(),
 		app.listCommand(),
 		app.removeCommand(),
+		app.infoCommand(),
 		app.inspectCommand(),
 		app.similarityCommand(),
 		app.observeOperation(app.backupCommand()),
@@ -99,6 +100,10 @@ func (a *application) writeSuccess(cmd *cobra.Command, command string, data any)
 // withRepository owns the repository lifetime for one command. An operation failure
 // and a close failure are both retained, with the operation failure first.
 func (a *application) withRepository(ctx context.Context, operation func(*repository.Repository) error) error {
+	return a.withRepositoryMode(ctx, false, operation)
+}
+
+func (a *application) withRepositoryMode(ctx context.Context, readOnly bool, operation func(*repository.Repository) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -110,7 +115,11 @@ func (a *application) withRepository(ctx context.Context, operation func(*reposi
 	if err != nil {
 		return err
 	}
-	repo, err := repository.Open(ctx, repoConfig)
+	openRepository := repository.Open
+	if readOnly {
+		openRepository = repository.OpenReadOnly
+	}
+	repo, err := openRepository(ctx, repoConfig)
 	if err != nil {
 		return fmt.Errorf("open repository: %w", err)
 	}

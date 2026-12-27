@@ -18,14 +18,27 @@ type Badger struct {
 }
 
 func NewBadger(path string) (*Badger, error) {
-	lock, err := acquireDirectoryLock(path)
+	return newBadger(path, false)
+}
+
+// NewReadOnlyBadger opens existing storage without creating or rewriting files.
+func NewReadOnlyBadger(path string) (*Badger, error) {
+	return newBadger(path, true)
+}
+
+func newBadger(path string, readOnly bool) (*Badger, error) {
+	lockDirectory := acquireDirectoryLock
+	if readOnly {
+		lockDirectory = lockExistingDirectory
+	}
+	lock, err := lockDirectory(path)
 	if err != nil {
 		if errors.Is(err, errDirectoryLockHeld) {
 			return nil, fmt.Errorf("%w: storage directory %q: %w", ErrAlreadyInUse, path, err)
 		}
 		return nil, fmt.Errorf("acquire storage directory lock in %q: %w", path, (&Badger{directory: path}).translateError(err))
 	}
-	opts := badger.DefaultOptions(path).WithSyncWrites(true).WithBypassLockGuard(true)
+	opts := badger.DefaultOptions(path).WithSyncWrites(true).WithBypassLockGuard(true).WithReadOnly(readOnly)
 	opts.Logger = nil // suppress verbose logs during normal ops
 	b := &Badger{directory: path, directoryLock: lock}
 	db, err := badger.Open(opts)

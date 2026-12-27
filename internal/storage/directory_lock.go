@@ -19,6 +19,10 @@ func acquireDirectoryLock(path string) (*directoryLock, error) {
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return nil, err
 	}
+	return lockExistingDirectory(path)
+}
+
+func lockExistingDirectory(path string) (*directoryLock, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err

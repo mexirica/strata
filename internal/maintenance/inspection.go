@@ -71,6 +71,15 @@ func NewInspector(chunks *cas.CAS, manifests *file.ManifestStore, pageSize int) 
 }
 
 func (i *Inspector) Inspect(ctx context.Context) (InspectionReport, error) {
+	return i.inspect(ctx, true)
+}
+
+// Summary verifies and counts manifests and stored chunks without ranking objects.
+func (i *Inspector) Summary(ctx context.Context) (InspectionReport, error) {
+	return i.inspect(ctx, false)
+}
+
+func (i *Inspector) inspect(ctx context.Context, rank bool) (InspectionReport, error) {
 	report := InspectionReport{MostDeduplicated: []ObjectDeduplication{}}
 	if err := ctx.Err(); err != nil {
 		return InspectionReport{}, err
@@ -82,7 +91,10 @@ func (i *Inspector) Inspect(ctx context.Context) (InspectionReport, error) {
 		if err := i.countChunkReferences(ctx, index, &report); err != nil {
 			return err
 		}
-		return i.rankObjects(ctx, index, &report)
+		if rank {
+			return i.rankObjects(ctx, index, &report)
+		}
+		return nil
 	})
 	if err != nil {
 		return InspectionReport{}, err
