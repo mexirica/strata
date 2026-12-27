@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/dustin/go-humanize"
@@ -18,6 +19,7 @@ import (
 )
 
 const listPageSize = 1000
+const getOutputFlag = "output"
 
 func (a *application) addCommand() *cobra.Command {
 	return &cobra.Command{
@@ -53,33 +55,76 @@ func (a *application) addCommand() *cobra.Command {
 }
 
 func (a *application) getCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "get <cid> <destination>",
-		Short: "Retrieve a file from the repository",
-		Args:  exactArgs(2),
+	var output string
+	command := &cobra.Command{
+		Use:   "get <cid> [directory]",
+		Short: "Retrieve a file using its stored name",
+		Long: "Restore a file into the current directory or an optional destination directory, " +
+			"using the filename stored in its manifest. Use --output to choose an exact file path.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) < 1 || len(args) > 2 {
+				return fmt.Errorf("%w: accepts a CID and optional destination directory, received %d arg(s)", ErrInvalidInput, len(args))
+			}
+			if cmd.Flags().Changed(getOutputFlag) {
+				if len(args) == 2 {
+					return fmt.Errorf("%w: --output cannot be combined with a destination directory", ErrInvalidInput)
+				}
+				if output == "" {
+					return fmt.Errorf("%w: --output must not be empty", ErrInvalidInput)
+				}
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manifestCID, err := cid.ParseCID(args[0])
 			if err != nil {
 				return fmt.Errorf("parse CID: %w", err)
 			}
+			directory := "."
+			if len(args) == 2 {
+				directory = args[1]
+			}
+			destination := output
 			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
 				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-					reader, _, err := n.RetrieveWithProgress(cmd.Context(), manifestCID, reporter)
+					reader, manifest, err := n.RetrieveWithProgress(cmd.Context(), manifestCID, reporter)
 					if err != nil {
 						return fmt.Errorf("retrieve file: %w", err)
 					}
 					defer reader.Close()
-					return writeDestination(args[1], reader)
+					if destination == "" {
+						destination, err = manifestDestination(directory, manifest.Name)
+						if err != nil {
+							return err
+						}
+					}
+					return writeDestination(destination, reader)
 				})
 			}); err != nil {
 				return err
 			}
 			if a.jsonOutput {
-				return a.writeSuccess(cmd, "get", map[string]any{"cid": manifestCID.String(), "destination": filepath.Clean(args[1])})
+				return a.writeSuccess(cmd, "get", map[string]any{"cid": manifestCID.String(), "destination": filepath.Clean(destination)})
 			}
 			return nil
 		},
 	}
+	command.Flags().StringVar(&output, getOutputFlag, "", "write to this exact file path instead of using the manifest filename")
+	return command
+}
+
+func manifestDestination(directory, name string) (string, error) {
+	if directory == "" {
+		return "", fmt.Errorf("%w: destination directory is empty", ErrInvalidInput)
+	}
+	if name == "" {
+		return "", fmt.Errorf("%w: manifest filename is empty", ErrInvalidInput)
+	}
+	if name == "." || name == ".." || !filepath.IsLocal(name) ||
+		strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, '\x00') {
+		return "", fmt.Errorf("%w: manifest filename %q is not a safe base filename", ErrInvalidInput, name)
+	}
+	return filepath.Join(directory, name), nil
 }
 
 // writeDestination stages the stream beside the destination and renames only

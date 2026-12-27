@@ -138,8 +138,12 @@ CID=$(strata add ./document.pdf)
 # Discover stored files.
 strata list
 
-# Restore the file to a new path.
-strata get "$CID" ./restored.pdf
+# Restore under its stored name in a destination directory.
+mkdir -p ./restored
+strata get "$CID" ./restored
+
+# Or choose an exact output filename.
+strata get "$CID" --output ./renamed.pdf
 ```
 
 Remove the manifest when it is no longer needed, then reclaim its unreferenced
@@ -157,7 +161,7 @@ strata gc
 | --- | --- |
 | `strata init` | Create the configuration file and data directory |
 | `strata add <file>` | Store a file and print its manifest CID |
-| `strata get <cid> <destination>` | Restore a file to the destination path |
+| `strata get <cid> [directory]` | Restore under the manifest filename in the current or specified directory |
 | `strata list` | List manifest CIDs, human-readable sizes, and file names |
 | `strata info` | Show repository configuration, capacity, deduplication, and latest maintenance attempts |
 | `strata remove <cid>` | Remove a file manifest |
@@ -171,6 +175,12 @@ strata gc
 | `strata similarity <name-or-cid-a> <name-or-cid-b>` | Compare chunks shared by two stored objects |
 
 Every command accepts `--config <path>`. The default path is `strata.yaml`.
+
+`get` uses the filename stored in the manifest and defaults to the current
+directory. The optional directory must already exist. Use `--output <path>` to
+choose an exact file path. The second positional argument is now a directory,
+not a destination filename; use `--output` to retain the previous exact-path
+behavior.
 
 ### JSON output and exit codes
 

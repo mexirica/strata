@@ -530,6 +530,86 @@ func TestCLI_InspectAndSimilarity(t *testing.T) {
 	}
 }
 
+func TestManifestDestination_UsesOnlySafeBaseNames(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "restored")
+	for _, tc := range []struct {
+		name        string
+		directory   string
+		filename    string
+		want        string
+		wantInvalid bool
+	}{
+		{name: "default directory", directory: ".", filename: "report.csv", want: filepath.Join(".", "report.csv")},
+		{name: "selected directory", filename: "report.csv", want: filepath.Join(directory, "report.csv"), directory: directory},
+		{name: "parent traversal", filename: "../escape.txt", wantInvalid: true},
+		{name: "nested path", filename: "nested/escape.txt", wantInvalid: true},
+		{name: "absolute path", filename: filepath.Join(string(filepath.Separator), "escape.txt"), wantInvalid: true},
+		{name: "windows separator", filename: `nested\escape.txt`, wantInvalid: true},
+		{name: "dot", filename: ".", wantInvalid: true},
+		{name: "dot dot", filename: "..", wantInvalid: true},
+		{name: "NUL", filename: "bad\x00name", wantInvalid: true},
+		{name: "empty directory", directory: "", filename: "report.csv", wantInvalid: true},
+		{name: "empty filename", directory: ".", filename: "", wantInvalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := manifestDestination(tc.directory, tc.filename)
+			if tc.wantInvalid {
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("error = %v, want invalid input", err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("manifestDestination() = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCLI_GetRejectsUnsafeManifestName(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", configPath, "init")
+
+	app := &application{configPath: configPath}
+	var manifestCID cid.CID
+	if err := app.withRepository(context.Background(), func(repo *repository.Repository) error {
+		var err error
+		manifestCID, err = repo.Store(context.Background(), "../escape.txt", strings.NewReader("content"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	destinationDirectory := filepath.Join(dir, "restored")
+	if err := os.Mkdir(destinationDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command := NewRootCommand()
+	var stdout, stderr bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"--config", configPath, "get", manifestCID.String(), destinationDirectory})
+	if err := command.Execute(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("get error = %v, want invalid input", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsafe manifest name wrote outside destination: %v", err)
+	}
+	entries, err := os.ReadDir(destinationDirectory)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unsafe manifest name created destination files: %v, %v", entries, err)
+	}
+}
+
+func TestCLI_GetOutputFlagCannotBeCombinedWithDirectory(t *testing.T) {
+	command := NewRootCommand()
+	command.SetArgs([]string{"get", "manifest-cid", "./restored", "--output", "./renamed.txt"})
+	if err := command.Execute(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("get error = %v, want invalid input", err)
+	}
+}
+
 func TestCLI_OperationLog(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "strata.yaml")
@@ -658,14 +738,46 @@ func TestCLIWorkflow(t *testing.T) {
 		t.Fatalf("list output = %q", listOutput)
 	}
 
-	destination := filepath.Join(temporaryDir, "retrieved.txt")
-	executeCommand(t, "--config", configPath, "get", manifestCID, destination)
-	retrieved, err := os.ReadFile(destination)
+	destinationDirectory := filepath.Join(temporaryDir, "restored")
+	if err := os.Mkdir(destinationDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executeCommand(t, "--config", configPath, "get", manifestCID, destinationDirectory)
+	retrieved, err := os.ReadFile(filepath.Join(destinationDirectory, "hello.txt"))
 	if err != nil {
-		t.Fatalf("read destination: %v", err)
+		t.Fatalf("read manifest-named destination: %v", err)
 	}
 	if !bytes.Equal(retrieved, content) {
 		t.Fatalf("retrieved content = %q, want %q", retrieved, content)
+	}
+	outputPath := filepath.Join(temporaryDir, "renamed.txt")
+	executeCommand(t, "--config", configPath, "get", manifestCID, "--output", outputPath)
+	retrieved, err = os.ReadFile(outputPath)
+	if err != nil || !bytes.Equal(retrieved, content) {
+		t.Fatalf("read explicit output path: content=%q, err=%v", retrieved, err)
+	}
+	defaultDirectory := filepath.Join(temporaryDir, "current-directory")
+	if err := os.Mkdir(defaultDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		previousDirectory, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(defaultDirectory); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Chdir(previousDirectory); err != nil {
+				t.Errorf("restore working directory: %v", err)
+			}
+		}()
+		executeCommand(t, "--config", configPath, "get", manifestCID)
+	}()
+	retrieved, err = os.ReadFile(filepath.Join(defaultDirectory, "hello.txt"))
+	if err != nil || !bytes.Equal(retrieved, content) {
+		t.Fatalf("read default current-directory output: content=%q, err=%v", retrieved, err)
 	}
 
 	executeCommand(t, "--config", configPath, "remove", manifestCID)
