@@ -224,6 +224,43 @@ func TestCLI_ScrubAllChunks(t *testing.T) {
 	}
 }
 
+func TestCLI_ScrubAllChunksFinishesProgressBeforeResults(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", config, "init")
+
+	output, err := os.CreateTemp(dir, "scrub-output-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+
+	command := newRootCommand(&application{terminalCheck: func(int) bool { return true }})
+	command.SetOut(output)
+	command.SetErr(output)
+	command.SetArgs([]string{"--config", config, "scrub", "--all-chunks"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := strings.Index(string(content), "issues=0")
+	if results < 0 {
+		t.Fatalf("scrub summary missing from output: %q", content)
+	}
+	if results == 0 || content[results-1] != '\n' {
+		t.Fatalf("scrub summary shares an unfinished progress line: %q", content)
+	}
+	if strings.Contains(string(content[results:]), "\r") {
+		t.Fatalf("progress update appeared after scrub results: %q", content)
+	}
+}
+
 func TestCLI_ScrubTargetAndReport(t *testing.T) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "strata.yaml")
