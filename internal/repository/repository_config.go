@@ -26,9 +26,16 @@ func loadMetadata(ctx context.Context, store *metadata.Store, config Config, can
 		}
 	}
 	if err != nil {
+		if candidate == nil && errors.Is(err, metadata.ErrRepositoryMetadataMissing) {
+			return metadata.Metadata{}, uninitializedRepositoryError()
+		}
 		return metadata.Metadata{}, fmt.Errorf("initialize repository metadata: %w", err)
 	}
 	return stored, nil
+}
+
+func uninitializedRepositoryError() error {
+	return fmt.Errorf("%w: run `strata init` first", metadata.ErrRepositoryMetadataMissing)
 }
 
 func validateConfig(config Config) error {
