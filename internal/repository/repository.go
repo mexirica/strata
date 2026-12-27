@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -100,7 +101,21 @@ func Open(ctx context.Context, config Config) (*Repository, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
+	if err := requireExistingRepository(config.DataDir); err != nil {
+		return nil, err
+	}
 	return open(ctx, config, nil, false)
+}
+
+func requireExistingRepository(dataDir string) error {
+	entries, err := os.ReadDir(dataDir)
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(entries) == 0 {
+		return uninitializedRepositoryError()
+	}
+	if err != nil {
+		return fmt.Errorf("inspect repository directory %q: %w", dataDir, err)
+	}
+	return nil
 }
 
 // OpenReadOnly requires an existing repository and never rewrites its files.

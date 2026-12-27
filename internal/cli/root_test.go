@@ -834,6 +834,67 @@ func TestRepeatedInitReportsIncompatibleChunking(t *testing.T) {
 	}
 }
 
+func TestAddDoesNotCreateUninitializedRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		createEmpty      bool
+		createMetadataDB bool
+	}{
+		{name: "missing directory"},
+		{name: "empty directory", createEmpty: true},
+		{name: "database without repository metadata", createMetadataDB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, "strata.yaml")
+			dataDir := filepath.Join(dir, ".strata", "data")
+			if err := os.WriteFile(configPath, []byte("data_dir: .strata/data\nhash_algorithm: blake3\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.createEmpty {
+				if err := os.MkdirAll(dataDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.createMetadataDB {
+				db, err := storage.NewBadger(dataDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			input := filepath.Join(dir, "input")
+			if err := os.WriteFile(input, []byte("content"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			command := NewRootCommand()
+			command.SetArgs([]string{"--config", configPath, "add", input})
+			err := command.Execute()
+			if !errors.Is(err, metadata.ErrRepositoryMetadataMissing) {
+				t.Fatalf("add error = %v, want repository metadata missing", err)
+			}
+			if want := "open repository: repository metadata missing: run `strata init` first"; err.Error() != want {
+				t.Fatalf("add error = %q, want %q", err, want)
+			}
+			entries, err := os.ReadDir(dataDir)
+			if tc.createEmpty {
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("add changed empty repository directory: entries=%v, err=%v", entries, err)
+				}
+			} else if tc.createMetadataDB {
+				if err != nil || len(entries) == 0 {
+					t.Fatalf("repository database disappeared: entries=%v, err=%v", entries, err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("add created repository directory: entries=%v, err=%v", entries, err)
+			}
+		})
+	}
+}
+
 func executeCommand(t *testing.T, args ...string) string {
 	t.Helper()
 	command := NewRootCommand()

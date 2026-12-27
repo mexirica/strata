@@ -12,7 +12,8 @@ in an empty database. Existing metadata must match the requested chunking before
 the persisted policy is checked against operational write limits.
 
 `repository.Open` requires existing metadata and constructs the chunker from
-its persisted policy. Neither path rewrites existing metadata. Composition
+its persisted policy. Opening a missing or empty data directory fails without
+creating database files. Neither path rewrites existing metadata. Composition
 failures close Badger; on success the caller owns the Repository and must Close it.
 If composition and cleanup both fail, both error causes are retained.
 
