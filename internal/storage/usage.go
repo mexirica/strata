@@ -31,18 +31,17 @@ func (b *Badger) Usage(ctx context.Context) (physical, available int64, err erro
 			return 0, 0, fmt.Errorf("read storage directory for usage: %w", readErr)
 		}
 		for _, entry := range entries {
-			var stat unix.Stat_t
-			if err := unix.Fstatat(int(directory.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				return 0, 0, fmt.Errorf("stat storage file %q: %w", entry.Name(), err)
+			allocated, regular, err := allocatedRegularFileBytes(int(directory.Fd()), entry.Name())
+			if err != nil {
+				return 0, 0, err
 			}
-			if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+			if !regular {
 				continue
 			}
-			// POSIX st_blocks counts allocated 512-byte units, including sparse files.
-			if stat.Blocks < 0 || stat.Blocks > (math.MaxInt64-physical)/512 {
+			if allocated > math.MaxInt64-physical {
 				return 0, 0, errors.New("storage physical byte total exceeds int64")
 			}
-			physical += stat.Blocks * 512
+			physical += allocated
 		}
 		if errors.Is(readErr, io.EOF) {
 			break
@@ -56,4 +55,22 @@ func (b *Badger) Usage(ctx context.Context) (physical, available int64, err erro
 		return 0, 0, errors.New("storage available byte total exceeds int64")
 	}
 	return physical, int64(stat.Bavail * uint64(stat.Bsize)), ctx.Err()
+}
+
+func allocatedRegularFileBytes(directoryFD int, name string) (int64, bool, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(directoryFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("stat storage file %q: %w", name, err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return 0, false, nil
+	}
+	// POSIX st_blocks counts allocated 512-byte units, including sparse files.
+	if stat.Blocks < 0 || stat.Blocks > math.MaxInt64/512 {
+		return 0, false, errors.New("storage file allocated bytes exceed int64")
+	}
+	return stat.Blocks * 512, true, nil
 }

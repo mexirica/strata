@@ -81,3 +81,38 @@ func TestReadOnlyBadger_DoesNotInitializeEmptyDirectory(t *testing.T) {
 		t.Fatalf("read-only open created files: %v", entries)
 	}
 }
+
+func TestAllocatedRegularFileBytes_SkipsDisappearedEntry(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "compacted-table")
+	if err := os.WriteFile(path, []byte("table"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("ReadDir returned %d entries, want 1", len(entries))
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+
+	allocated, regular, err := allocatedRegularFileBytes(int(directory.Fd()), entries[0].Name())
+	if err != nil {
+		t.Fatalf("disappeared entry returned error: %v", err)
+	}
+	if regular || allocated != 0 {
+		t.Fatalf("disappeared entry result = (%d, %t), want (0, false)", allocated, regular)
+	}
+
+	if _, _, err := allocatedRegularFileBytes(-1, entries[0].Name()); err == nil {
+		t.Fatal("non-ENOENT stat error was ignored")
+	}
+}
