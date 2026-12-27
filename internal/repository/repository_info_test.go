@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/mexirica/strata/internal/repository/metadata"
 	"github.com/mexirica/strata/internal/storage"
@@ -83,8 +84,16 @@ func TestInfo_ContentAndHistory(t *testing.T) {
 	if issues, err := repo.Scrub(ctx); err != nil || len(issues) != 0 {
 		t.Fatalf("scrub: %v, %v", issues, err)
 	}
-	if err := repo.Backup(ctx, io.Discard); err != nil {
+	var backupEvents []progress.Event
+	if err := repo.BackupWithProgress(ctx, io.Discard, func(event progress.Event) error {
+		backupEvents = append(backupEvents, event)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if len(backupEvents) < 2 || backupEvents[len(backupEvents)-1].Operation != "backup" ||
+		backupEvents[len(backupEvents)-1].BytesProcessed == 0 {
+		t.Fatalf("backup progress events: %+v", backupEvents)
 	}
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)

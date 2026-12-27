@@ -12,6 +12,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
 )
@@ -30,13 +31,15 @@ func (a *application) addCommand() *cobra.Command {
 			}
 			defer file.Close()
 			var manifestCID cid.CID
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				var err error
-				manifestCID, err = n.Store(cmd.Context(), filepath.Base(args[0]), file)
-				if err != nil {
-					return fmt.Errorf("add file: %w", err)
-				}
-				return nil
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					var err error
+					manifestCID, err = n.StoreWithProgress(cmd.Context(), filepath.Base(args[0]), file, reporter)
+					if err != nil {
+						return fmt.Errorf("add file: %w", err)
+					}
+					return nil
+				})
 			}); err != nil {
 				return err
 			}
@@ -59,13 +62,15 @@ func (a *application) getCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("parse CID: %w", err)
 			}
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				reader, _, err := n.Retrieve(cmd.Context(), manifestCID)
-				if err != nil {
-					return fmt.Errorf("retrieve file: %w", err)
-				}
-				defer reader.Close()
-				return writeDestination(args[1], reader)
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					reader, _, err := n.RetrieveWithProgress(cmd.Context(), manifestCID, reporter)
+					if err != nil {
+						return fmt.Errorf("retrieve file: %w", err)
+					}
+					defer reader.Close()
+					return writeDestination(args[1], reader)
+				})
 			}); err != nil {
 				return err
 			}

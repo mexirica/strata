@@ -2,8 +2,10 @@ package maintenance
 
 import (
 	"errors"
+	"math"
 
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/progress"
 )
 
 type IssueKind uint8
@@ -52,6 +54,46 @@ var (
 	errNilScrubContext = errors.New("context is nil")
 	errNilScrubEmitter = errors.New("finding callback is nil")
 )
+
+type scrubProgress struct {
+	reporter  progress.Reporter
+	bytes     int64
+	chunks    int64
+	manifests int64
+}
+
+func (p *scrubProgress) emit(phase string) error {
+	if p == nil || p.reporter == nil {
+		return nil
+	}
+	return p.reporter(progress.Event{
+		Operation: "scrub", Phase: phase, BytesProcessed: p.bytes,
+		ChunksProcessed: p.chunks, ManifestsProcessed: p.manifests,
+	})
+}
+
+func (p *scrubProgress) chunk(phase string, size int64) error {
+	if p == nil || p.reporter == nil {
+		return nil
+	}
+	if size > math.MaxInt64-p.bytes || p.chunks == math.MaxInt64 {
+		return errors.New("scrub progress counter exceeds int64")
+	}
+	p.chunks++
+	p.bytes += size
+	return p.emit(phase)
+}
+
+func (p *scrubProgress) manifest() error {
+	if p == nil || p.reporter == nil {
+		return nil
+	}
+	if p.manifests == math.MaxInt64 {
+		return errors.New("scrub manifest progress counter exceeds int64")
+	}
+	p.manifests++
+	return p.emit("manifests")
+}
 
 type ScrubIssue struct {
 	Kind         IssueKind

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/maintenance"
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
 	"github.com/spf13/cobra"
 )
@@ -39,13 +40,15 @@ func (a *application) gcCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report maintenance.GCReport
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				var err error
-				report, err = n.RunGC(cmd.Context(), dryRun)
-				if err != nil {
-					return fmt.Errorf("run garbage collection: %w", err)
-				}
-				return nil
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					var err error
+					report, err = n.RunGCWithProgress(cmd.Context(), dryRun, reporter)
+					if err != nil {
+						return fmt.Errorf("run garbage collection: %w", err)
+					}
+					return nil
+				})
 			}); err != nil {
 				return err
 			}
@@ -105,17 +108,19 @@ func (a *application) scrubCommand() *cobra.Command {
 			}
 
 			var issues []maintenance.ScrubIssue
-			if err := a.withRepository(cmd.Context(), func(n *repository.Repository) error {
-				var err error
-				if target == nil {
-					issues, err = n.Scrub(cmd.Context())
-				} else {
-					issues, err = n.ScrubManifest(cmd.Context(), *target)
-				}
-				if err != nil {
-					return fmt.Errorf("scrub repository: %w", err)
-				}
-				return nil
+			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
+					var err error
+					if target == nil {
+						issues, err = n.ScrubWithProgress(cmd.Context(), reporter)
+					} else {
+						issues, err = n.ScrubManifestWithProgress(cmd.Context(), *target, reporter)
+					}
+					if err != nil {
+						return fmt.Errorf("scrub repository: %w", err)
+					}
+					return nil
+				})
 			}); err != nil {
 				return NewIntegrityError(err, issues)
 			}
@@ -211,38 +216,42 @@ func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err
 
 	var report maintenance.ScrubReport
 	var jsonSize, textSize int64
-	scanErr := a.withRepository(ctx, func(repo *repository.Repository) error {
-		var err error
-		report, err = repo.ScrubAllChunks(ctx, func(issue maintenance.ScrubIssue) error {
-			var jsonWritten, textWritten int
-			if jsonFindings != nil {
-				data, err := json.Marshal(newScrubFinding(issue))
-				if err != nil {
-					return err
+	var scanErr error
+	progressErr := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
+		scanErr = a.withRepository(ctx, func(repo *repository.Repository) error {
+			var err error
+			report, err = repo.ScrubAllChunksWithProgress(ctx, func(issue maintenance.ScrubIssue) error {
+				var jsonWritten, textWritten int
+				if jsonFindings != nil {
+					data, err := json.Marshal(newScrubFinding(issue))
+					if err != nil {
+						return err
+					}
+					if jsonSize != 0 {
+						data = append([]byte{','}, data...)
+					}
+					jsonWritten, err = jsonFindings.Write(data)
+					if err != nil {
+						return fmt.Errorf("stage JSON scrub finding: %w", err)
+					}
 				}
-				if jsonSize != 0 {
-					data = append([]byte{','}, data...)
+				if textFindings != nil {
+					var err error
+					textWritten, err = fmt.Fprintln(textFindings, issue.String())
+					if err != nil {
+						return fmt.Errorf("stage text scrub finding: %w", err)
+					}
 				}
-				jsonWritten, err = jsonFindings.Write(data)
-				if err != nil {
-					return fmt.Errorf("stage JSON scrub finding: %w", err)
-				}
+				// Only replay complete findings, even if a temporary-file write fails.
+				jsonSize += int64(jsonWritten)
+				textSize += int64(textWritten)
+				return nil
+			}, reporter)
+			if err != nil {
+				return fmt.Errorf("scrub repository: %w", err)
 			}
-			if textFindings != nil {
-				var err error
-				textWritten, err = fmt.Fprintln(textFindings, issue.String())
-				if err != nil {
-					return fmt.Errorf("stage text scrub finding: %w", err)
-				}
-			}
-			// Only replay complete findings, even if a temporary-file write fails.
-			jsonSize += int64(jsonWritten)
-			textSize += int64(textWritten)
 			return nil
 		})
-		if err != nil {
-			return fmt.Errorf("scrub repository: %w", err)
-		}
 		return nil
 	})
 	if scanErr == nil {
@@ -262,20 +271,20 @@ func (a *application) scrubAllChunks(cmd *cobra.Command, reportPath string) (err
 	}
 	if a.jsonOutput {
 		if resultErr == nil {
-			return writeEnvelope(cmd.OutOrStdout())
+			return errors.Join(writeEnvelope(cmd.OutOrStdout()), progressErr)
 		}
 		if err := writeEnvelope(cmd.ErrOrStderr()); err != nil {
-			return &jsonExecutionError{err: errors.Join(resultErr, fmt.Errorf("write JSON error: %w", err))}
+			return &jsonExecutionError{err: errors.Join(resultErr, fmt.Errorf("write JSON error: %w", err), progressErr)}
 		}
-		return &jsonExecutionError{err: resultErr}
+		return &jsonExecutionError{err: errors.Join(resultErr, progressErr)}
 	}
 	if _, err := io.Copy(cmd.OutOrStdout(), io.NewSectionReader(textFindings, 0, textSize)); err != nil {
-		return errors.Join(err, resultErr)
+		return errors.Join(err, resultErr, progressErr)
 	}
 	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "issues=%d scanned=%d reachable=%d orphan=%d unknown=%d reachable_damage=%d orphan_damage=%d unknown_damage=%d reachability_complete=%t\n", report.Issues, report.ChunksScanned, report.ReachableChunks, report.OrphanChunks, report.UnknownChunks, report.ReachableDamage, report.OrphanDamage, report.UnknownDamage, report.ReachabilityComplete); err != nil {
-		return errors.Join(err, resultErr)
+		return errors.Join(err, resultErr, progressErr)
 	}
-	return resultErr
+	return errors.Join(resultErr, progressErr)
 }
 
 func cleanupScrubFindings(file *os.File) error {

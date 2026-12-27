@@ -12,6 +12,7 @@ import (
 	"github.com/mexirica/strata/internal/content/cas"
 	"github.com/mexirica/strata/internal/content/chunker"
 	"github.com/mexirica/strata/internal/content/cid"
+	"github.com/mexirica/strata/internal/progress"
 )
 
 var (
@@ -60,6 +61,16 @@ func (s *FileService) Store(
 	name string,
 	r io.Reader,
 ) (cid.CID, error) {
+	return s.StoreWithProgress(ctx, name, r, nil)
+}
+
+// StoreWithProgress reports cumulative bytes and successfully stored chunks.
+func (s *FileService) StoreWithProgress(
+	ctx context.Context,
+	name string,
+	r io.Reader,
+	report progress.Reporter,
+) (cid.CID, error) {
 	if ctx == nil {
 		return cid.CID{}, errors.New("context is nil")
 	}
@@ -77,6 +88,11 @@ func (s *FileService) Store(
 	if err := ctx.Err(); err != nil {
 		return cid.CID{}, err
 	}
+	if report != nil {
+		if err := report(progress.Event{Operation: "add", Phase: "chunking"}); err != nil {
+			return cid.CID{}, err
+		}
+	}
 	err := s.chunker.Split(ctx, r, func(chunk []byte) error {
 		if len(chunks) == s.config.MaxChunks {
 			return ErrTooManyChunks
@@ -92,6 +108,14 @@ func (s *FileService) Store(
 		chunks = append(chunks, ChunkReference{CID: chunkCID, Size: uint64(len(chunk))})
 		size += int64(len(chunk))
 
+		if report != nil {
+			if err := report(progress.Event{
+				Operation: "add", Phase: "chunking", BytesProcessed: size,
+				ChunksProcessed: int64(len(chunks)),
+			}); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -107,6 +131,14 @@ func (s *FileService) Store(
 	if err != nil {
 		return cid.CID{}, err
 	}
+	if report != nil {
+		if err := report(progress.Event{
+			Operation: "add", Phase: "manifest", BytesProcessed: size,
+			ChunksProcessed: int64(len(chunks)), ManifestsProcessed: 1,
+		}); err != nil {
+			return cid.CID{}, err
+		}
+	}
 	return manifestCID, nil
 }
 
@@ -115,6 +147,15 @@ func (s *FileService) Store(
 func (s *FileService) Retrieve(
 	ctx context.Context,
 	manifestCID cid.CID,
+) (io.ReadCloser, *FileManifest, error) {
+	return s.RetrieveWithProgress(ctx, manifestCID, nil)
+}
+
+// RetrieveWithProgress reports bytes and verified chunks delivered to the stream.
+func (s *FileService) RetrieveWithProgress(
+	ctx context.Context,
+	manifestCID cid.CID,
+	report progress.Reporter,
 ) (io.ReadCloser, *FileManifest, error) {
 	if ctx == nil {
 		return nil, nil, errors.New("context is nil")
@@ -125,6 +166,13 @@ func (s *FileService) Retrieve(
 	manifest, err := s.manifestStore.Get(ctx, manifestCID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if report != nil {
+		if err := report(progress.Event{
+			Operation: "get", Phase: "stream", TotalBytes: manifest.Size,
+		}); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	streamCtx, cancel := context.WithCancel(ctx)
@@ -139,7 +187,7 @@ func (s *FileService) Retrieve(
 	go func() {
 		defer close(done)
 		defer reader.cancelProducer()
-		_ = pw.CloseWithError(s.writeChunks(streamCtx, pw, manifest))
+		_ = pw.CloseWithError(s.writeChunks(streamCtx, pw, manifest, report))
 	}()
 
 	return reader, &manifest, nil
@@ -147,8 +195,8 @@ func (s *FileService) Retrieve(
 
 // writeChunks emits only verified chunks whose individual and cumulative sizes
 // match the manifest. A later failure leaves the already verified prefix intact.
-func (s *FileService) writeChunks(ctx context.Context, writer *io.PipeWriter, manifest FileManifest) error {
-	var written int64
+func (s *FileService) writeChunks(ctx context.Context, writer *io.PipeWriter, manifest FileManifest, report progress.Reporter) error {
+	var written, chunksProcessed int64
 	for _, chunkRef := range manifest.Chunks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -167,6 +215,15 @@ func (s *FileService) writeChunks(ctx context.Context, writer *io.PipeWriter, ma
 			return err
 		}
 		written += int64(len(chunk))
+		chunksProcessed++
+		if report != nil {
+			if err := report(progress.Event{
+				Operation: "get", Phase: "stream", BytesProcessed: written,
+				ChunksProcessed: chunksProcessed, TotalBytes: manifest.Size,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	if written != manifest.Size {
 		return ErrManifestSizeMismatch

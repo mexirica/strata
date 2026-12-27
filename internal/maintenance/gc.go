@@ -9,6 +9,7 @@ import (
 	"github.com/mexirica/strata/internal/content/cas"
 	"github.com/mexirica/strata/internal/content/cid"
 	"github.com/mexirica/strata/internal/file"
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/storage"
 )
 
@@ -39,12 +40,22 @@ func NewGarbageCollector(casStore *cas.CAS, manifestStore *file.ManifestStore, p
 // On failure, the report retains completed work. In dry-run, ChunksDeleted
 // counts deletion candidates.
 func (g *GarbageCollector) Run(ctx context.Context, dryRun bool) (report GCReport, err error) {
+	return g.RunWithProgress(ctx, dryRun, nil)
+}
+
+// RunWithProgress reports verified marking and physical-chunk sweep progress.
+func (g *GarbageCollector) RunWithProgress(ctx context.Context, dryRun bool, reporter progress.Reporter) (report GCReport, err error) {
 	if ctx == nil {
 		return report, errors.New("context is nil")
 	}
+	if reporter != nil {
+		if err := reporter(progress.Event{Operation: "gc", Phase: "mark"}); err != nil {
+			return report, err
+		}
+	}
 
 	err = storage.WithTemporaryObjectSet(func(referenced storage.ReachabilitySet) error {
-		if err := g.mark(ctx, referenced, &report); err != nil {
+		if err := g.mark(ctx, referenced, &report, reporter); err != nil {
 			return err
 		}
 		count, err := referenced.Count(ctx)
@@ -52,12 +63,12 @@ func (g *GarbageCollector) Run(ctx context.Context, dryRun bool) (report GCRepor
 			return err
 		}
 		report.ChunksReferenced = count
-		return g.sweep(ctx, referenced, dryRun, &report)
+		return g.sweep(ctx, referenced, dryRun, &report, reporter)
 	})
 	return report, err
 }
 
-func (g *GarbageCollector) mark(ctx context.Context, referenced storage.ReachabilitySet, report *GCReport) error {
+func (g *GarbageCollector) mark(ctx context.Context, referenced storage.ReachabilitySet, report *GCReport, reporter progress.Reporter) error {
 	var manifestCursor *cid.CID
 	for {
 		manifests, next, err := g.manifestStore.ListManifests(ctx, manifestCursor, g.pageSize)
@@ -71,6 +82,13 @@ func (g *GarbageCollector) mark(ctx context.Context, referenced storage.Reachabi
 					return err
 				}
 			}
+			if reporter != nil {
+				if err := reporter(progress.Event{
+					Operation: "gc", Phase: "mark", ManifestsProcessed: int64(report.ManifestsScanned),
+				}); err != nil {
+					return err
+				}
+			}
 		}
 		if next == nil {
 			break
@@ -80,7 +98,7 @@ func (g *GarbageCollector) mark(ctx context.Context, referenced storage.Reachabi
 	return nil
 }
 
-func (g *GarbageCollector) sweep(ctx context.Context, referenced storage.ReachabilitySet, dryRun bool, report *GCReport) error {
+func (g *GarbageCollector) sweep(ctx context.Context, referenced storage.ReachabilitySet, dryRun bool, report *GCReport, reporter progress.Reporter) error {
 	var chunkCursor *cid.CID
 	for {
 		chunks, next, err := g.cas.ListChunks(ctx, chunkCursor, g.pageSize)
@@ -93,15 +111,22 @@ func (g *GarbageCollector) sweep(ctx context.Context, referenced storage.Reachab
 			if err != nil {
 				return err
 			}
-			if reachable {
-				continue
+			if !reachable {
+				if !dryRun {
+					if err := g.cas.Delete(ctx, chunkCID); err != nil {
+						return err
+					}
+				}
+				report.ChunksDeleted++
 			}
-			if !dryRun {
-				if err := g.cas.Delete(ctx, chunkCID); err != nil {
+			if reporter != nil {
+				if err := reporter(progress.Event{
+					Operation: "gc", Phase: "sweep", ChunksProcessed: int64(report.ChunksScanned),
+					ManifestsProcessed: int64(report.ManifestsScanned),
+				}); err != nil {
 					return err
 				}
 			}
-			report.ChunksDeleted++
 		}
 		if next == nil {
 			break

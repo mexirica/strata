@@ -56,6 +56,10 @@ never an incomplete manifest. Retrying the same name and bytes is idempotent.
 The CLI emits add's CID only after Store and repository Close both succeed.
 An operation error and a close error are returned together, with the operation
 error first. A close failure does not roll back a previously committed file.
+`StoreWithProgress` reports cumulative bytes and successfully persisted chunks,
+then the published manifest. A reporter failure stops chunking before manifest
+publication when possible; a failure reporting the final event can happen after
+the manifest commit.
 
 ## Retrieve
 
@@ -92,6 +96,17 @@ surface while the caller reads, not only when `Retrieve` returns.
 The returned reader releases its repository lock and cancels the producer on EOF
 or a terminal read error. Callers must still close it when stopping before EOF;
 closing is idempotent and also cancels and releases resources exactly once.
+`RetrieveWithProgress` reports only verified chunks delivered through the stream,
+including the manifest's declared total byte size.
+
+Progress callbacks use `internal/progress.Event`, a cumulative snapshot scoped to
+one operation. Callbacks run synchronously in the operation and may abort it by
+returning an error. GC reports manifest marking and physical-chunk sweep; scrub
+reports verified manifest references and, in all-chunks mode, physical chunks;
+backup reports bytes written to its stream. These events do not change persisted
+formats. The CLI renders them to stderr only when both output streams are
+interactive terminals; JSON mode and redirections disable rendering. Renderer
+cleanup always finishes an active terminal line, including on cancellation.
 
 ## List
 

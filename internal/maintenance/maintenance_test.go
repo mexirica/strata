@@ -17,6 +17,7 @@ import (
 	"github.com/mexirica/strata/internal/content/hasher"
 	"github.com/mexirica/strata/internal/file"
 	"github.com/mexirica/strata/internal/maintenance"
+	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/storage"
 )
 
@@ -48,6 +49,72 @@ func newMaintenanceStores(t testing.TB, db storage.ObjectStorage) (*cas.CAS, *fi
 		t.Fatalf("create manifest store: %v", err)
 	}
 	return casStore, manifests
+}
+
+func TestMaintenance_ProgressEvents(t *testing.T) {
+	ctx := context.Background()
+	chunks, manifests, _ := setupMaintenance(t)
+	chunkCID, err := chunks.Put(ctx, []byte("reachable content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifests.Put(ctx, file.FileManifest{
+		Version: file.CurrentVersion, Name: "stored", Size: int64(len("reachable content")),
+		Chunks: []file.ChunkReference{{CID: chunkCID, Size: uint64(len("reachable content"))}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chunks.Put(ctx, []byte("orphan content")); err != nil {
+		t.Fatal(err)
+	}
+	gc, err := maintenance.NewGarbageCollector(chunks, manifests, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gcEvents []progress.Event
+	if _, err := gc.RunWithProgress(ctx, true, func(event progress.Event) error {
+		gcEvents = append(gcEvents, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(gcEvents) < 4 {
+		t.Fatalf("GC progress events: %+v", gcEvents)
+	}
+	lastGC := gcEvents[len(gcEvents)-1]
+	if lastGC.Operation != "gc" || lastGC.Phase != "sweep" || lastGC.ManifestsProcessed != 1 || lastGC.ChunksProcessed != 2 {
+		t.Fatalf("final GC event: %+v", lastGC)
+	}
+
+	scrubber, err := maintenance.NewScrubber(chunks, manifests, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scrubEvents []progress.Event
+	if _, err := scrubber.RunWithProgress(ctx, func(event progress.Event) error {
+		scrubEvents = append(scrubEvents, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lastScrub := scrubEvents[len(scrubEvents)-1]
+	if lastScrub.Operation != "scrub" || lastScrub.Phase != "manifests" || lastScrub.ManifestsProcessed != 1 ||
+		lastScrub.ChunksProcessed != 1 || lastScrub.BytesProcessed != int64(len("reachable content")) {
+		t.Fatalf("final scrub event: %+v", lastScrub)
+	}
+
+	var allChunkEvents []progress.Event
+	if _, err := scrubber.RunAllChunksWithProgress(ctx, func(maintenance.ScrubIssue) error { return nil }, func(event progress.Event) error {
+		allChunkEvents = append(allChunkEvents, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lastAllChunks := allChunkEvents[len(allChunkEvents)-1]
+	if lastAllChunks.Operation != "scrub" || lastAllChunks.Phase != "chunks" ||
+		lastAllChunks.ManifestsProcessed != 1 || lastAllChunks.ChunksProcessed != 3 {
+		t.Fatalf("final all-chunks scrub event: %+v", lastAllChunks)
+	}
 }
 
 func TestNewInspector_InvalidConfig(t *testing.T) {
