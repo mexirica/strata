@@ -14,10 +14,11 @@ repository maintenance. For installation and CLI usage, start with the
 | [Data Flows](data-flows.md) | Store, retrieve, list, delete, garbage collection, and scrub paths |
 | [Concurrency and Integrity](concurrency-and-integrity.md) | Locking, lifecycle, atomicity, verification, and failure behavior |
 | [Development](development.md) | Test layout, validation commands, and change checklists |
+| [Snapshot Semantics](snapshot-semantics.md) | Normative contract for future snapshots: identities, parents, trees, paths, metadata, and comparison |
 
 ## Core Invariants
 
-These rules connect the documents and should remain true across changes:
+These rules describe the currently implemented file-oriented repository:
 
 1. A CID identifies bytes and includes the hash algorithm needed to verify
    those bytes.
@@ -30,6 +31,8 @@ These rules connect the documents and should remain true across changes:
 ## Current Scope
 
 Strata is a local, single-process repository. It has no daemon, remote API,
-replication, distributed lock, or repository migration framework. Planned
-features should not be inferred from these documents; each guide describes
-only behavior present in the current code.
+replication, distributed lock, or repository migration framework. The
+[snapshot contract](snapshot-semantics.md) defines required future behavior,
+not implemented snapshot or FUSE support. The other guides describe the
+current implementation; the snapshot contract does not change today's storage
+format, reachability roots, or garbage collector.
