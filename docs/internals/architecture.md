@@ -71,7 +71,7 @@ tests or future composition work.
 The CLI records maintenance command outcomes at the command boundary, rather
 than inside repository locks. It measures the entire command handler, including
 artifact publication and any result-writing or repository-close failures. The
-CLI owns the in-memory counters and can emit them with [operation logs](../../README.md#operation-logs);
+CLI owns the in-memory counters and can emit them with [operation logs](../automation.md#operation-logs);
 observability does not change repository errors or persisted state.
 
 ## Repository Model

@@ -63,7 +63,7 @@ Storage integrity and compatibility take precedence over stylistic preferences.
   at the boundary responsible for user configuration.
 - Preserve the separation between immutable repository formats, persisted
   chunking policy, invocation preferences, and write safety limits. See the
-  [configuration model](README.md#configuration).
+  [configuration model](docs/configuration.md).
 - Constructors that acquire resources must release them on failure. On success,
   make the caller's ownership and cleanup obligations explicit.
 
