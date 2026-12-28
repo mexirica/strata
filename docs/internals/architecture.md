@@ -7,7 +7,7 @@ thin adapter; storage policy and integrity checks live below it.
 
 ```mermaid
 flowchart TD
-    CLI[cmd/cli + internal/cli] --> Repository[internal/repository]
+    CLI[cmd/strata + internal/cli] --> Repository[internal/repository]
     Repository --> FileService[internal/file.FileService]
     Repository --> Metadata[internal/repository/metadata]
     Repository --> Maintenance[internal/maintenance]
@@ -45,7 +45,7 @@ coordinates locking.
 
 | Package | Responsibility |
 | --- | --- |
-| [`cmd/cli`](../../cmd/cli) | CLI executable entrypoint |
+| [`cmd/strata`](../../cmd/strata) | CLI executable entrypoint |
 | [`internal/cli`](../../internal/cli) | Cobra commands, Viper configuration, and local file I/O |
 | [`internal/repository`](../../internal/repository) | Public facade, dependency composition, lifecycle, and operation locking |
 | [`internal/repository/metadata`](../../internal/repository/metadata) | Immutable repository format and chunking policy, initialization, and compatibility validation |
@@ -71,7 +71,7 @@ tests or future composition work.
 The CLI records maintenance command outcomes at the command boundary, rather
 than inside repository locks. It measures the entire command handler, including
 artifact publication and any result-writing or repository-close failures. The
-CLI owns the in-memory counters and can emit them with [operation logs](../../README.md#operation-logs);
+CLI owns the in-memory counters and can emit them with [operation logs](../automation.md#operation-logs);
 observability does not change repository errors or persisted state.
 
 ## Repository Model
@@ -110,7 +110,9 @@ migration, or compatibility mode.
 
 ## Executable Layout
 
-The user-facing binary lives at `cmd/cli`. Additional process types, such as a
+The user-facing entrypoint lives at `cmd/strata`, so `go install` produces a
+binary named `strata`. CLI command implementation remains in `internal/cli`.
+Additional process types, such as a
 future daemon, can get their own directory under `cmd` without coupling their
 lifecycle to Cobra command execution.
 

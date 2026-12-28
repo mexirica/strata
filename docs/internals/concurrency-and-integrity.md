@@ -147,7 +147,8 @@ inspect manifests, and scrub. If integrity or reachability is uncertain, retain
 data and stop. Otherwise inspect GC's dry run before collecting orphans. GC needs
 space for database writes; logical deletion may not release physical space
 immediately. Retrying identical name and bytes is idempotent, including after a
-complete commit followed by an error. See the README recovery procedure.
+complete commit followed by an error. See the
+[full-disk recovery procedure](../maintenance.md#recovering-from-a-full-disk).
 
 ## Process Boundary
 

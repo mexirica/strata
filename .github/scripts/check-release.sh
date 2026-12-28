@@ -15,7 +15,7 @@ for arch in amd64 arm64; do
   package=$(artifact_path 'Linux Package' "$arch")
 
   go version -m -json "$binary" | jq -e --arg arch "$arch" --arg tag "$tag" '
-    .Path == "github.com/mexirica/strata/cmd/cli"
+    .Path == "github.com/mexirica/strata/cmd/strata"
     and ([.Settings[] | select(.Key == "GOOS") | .Value] == ["linux"])
     and ([.Settings[] | select(.Key == "GOARCH") | .Value] == [$arch])
     and ([.Settings[] | select(.Key == "CGO_ENABLED") | .Value] == ["0"])

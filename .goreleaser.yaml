@@ -2,7 +2,7 @@ version: 2
 
 builds:
   - id: strata-cli
-    main: ./cmd/cli
+    main: ./cmd/strata
     binary: strata
     env:
       - CGO_ENABLED=0

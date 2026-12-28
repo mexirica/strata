@@ -52,7 +52,7 @@ Follow the existing layered architecture and dependency direction.
 
 | Package | Responsibility |
 |---|---|
-| `cmd/cli` | Executable entrypoint |
+| `cmd/strata` | Executable entrypoint |
 | `internal/cli` | Cobra commands, configuration, and local file I/O |
 | `internal/repository` | Repository facade, lifecycle, composition, and locking |
 | `internal/repository/metadata` | Persisted repository metadata and compatibility validation |
@@ -262,7 +262,7 @@ Full CI checks (see `.github/workflows/ci.yml`):
 go vet ./...
 go test -race -coverprofile=coverage.out ./...
 mkdir -p bin
-go build -trimpath -o bin/strata ./cmd/cli
+go build -trimpath -o bin/strata ./cmd/strata
 ```
 
 Report the commands actually executed, their outcomes, and any skipped or
