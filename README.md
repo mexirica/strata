@@ -5,7 +5,11 @@
 
 **Local, deduplicated file storage for Linux.**
 
-Keep multiple versions of datasets, recurring exports, and other large files without storing identical chunks twice. Add a file to Strata, get a content ID (CID), and use it to retrieve that exact stored version later.
+</div>
+
+Strata uses FastCDC content-defined chunking and content-addressed deduplication to reuse identical chunks across files and versions. Keep datasets, recurring exports, and other large files, then retrieve each exact stored version by its content ID (CID).
+
+<div align="center">
 
 [![CI](https://github.com/mexirica/strata/actions/workflows/ci.yml/badge.svg)](https://github.com/mexirica/strata/actions/workflows/ci.yml)
 [![Release](https://github.com/mexirica/strata/actions/workflows/release.yml/badge.svg)](https://github.com/mexirica/strata/actions/workflows/release.yml)
