@@ -92,21 +92,22 @@ Verify the downloaded archive against the published release checksums before ext
 ### Go
 
 ```bash
-go install github.com/mexirica/strata/cmd/cli@latest
+go install github.com/mexirica/strata/cmd/strata@latest
 ```
 
-With `go install`, the executable is named `cli`. Use that name in the examples below, or build the binary with `-o strata`.
+This installs an executable named `strata` in `GOBIN` (or `$(go env GOPATH)/bin`
+when `GOBIN` is unset). Add that directory to your `PATH`.
 
 ### Build from source
 
-Requires Go 1.27.1 or newer.
+Requires Go 1.27.4 or newer.
 
 ```bash
 git clone https://github.com/mexirica/strata.git
 cd strata
 
 mkdir -p bin
-go build -trimpath -o bin/strata ./cmd/cli
+go build -trimpath -o bin/strata ./cmd/strata
 
 ./bin/strata --help
 ```
@@ -168,6 +169,8 @@ The [user guide](docs/user-guide.md) contains the detailed reference:
 
 Keep backups on a separate disk and test recovery. Integrity checks do not
 repair data or replace backups; never manually delete repository database files.
+If storage fills up, follow [Recovering from a full disk](docs/maintenance.md#recovering-from-a-full-disk)
+before reopening or running garbage collection.
 
 For contributing and understanding the implementation, see the
 [development guide](docs/internals/development.md),

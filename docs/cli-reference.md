@@ -173,6 +173,9 @@ lists findings and a summary; JSON output uses the protocol envelope. Storage,
 cancellation, or publication errors can prevent a report from being produced;
 do not treat a missing report as a clean scan. See
 [integrity checks](maintenance.md#verify-repository-integrity) for interpreting reachability.
+The maintenance guide also covers [finding types](maintenance.md#finding-types-and-recommended-actions)
+and [report publication](maintenance.md#scrub-report-publication), including
+diagnostics after a report-save failure.
 
 ### backup
 

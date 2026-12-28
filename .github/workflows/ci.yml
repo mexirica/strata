@@ -59,7 +59,7 @@ jobs:
       - name: Build CLI
         run: |
           mkdir -p bin
-          go build -trimpath -o bin/strata ./cmd/cli
+          go build -trimpath -o bin/strata ./cmd/strata
 
       - name: Check release configuration
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
