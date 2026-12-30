@@ -62,6 +62,9 @@ func (s *temporaryObjectSet) Add(ctx context.Context, key []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := s.db.health.writeFailure(); err != nil {
+		return err
+	}
 	if s.batch == nil {
 		s.batch = s.db.db.NewWriteBatch()
 	}
@@ -109,10 +112,7 @@ func (s *temporaryObjectSet) flushBatch() error {
 	}
 	batch := s.batch
 	s.batch = nil
-	if err := batch.Flush(); err != nil {
-		return err
-	}
-	return nil
+	return errors.Join(batch.Flush(), s.db.health.writeFailure())
 }
 
 func (s *temporaryObjectSet) close() error {

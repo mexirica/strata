@@ -119,6 +119,7 @@ func (a *application) runRestore(ctx context.Context, input io.Reader, output io
 		return err
 	}
 	repoConfig.DataDir = tempDir
+	repoConfig.StorageWarning = a.recordStorageWarning
 	if err := repository.RestoreAndValidate(ctx, repoConfig, backup); err != nil {
 		return err
 	}

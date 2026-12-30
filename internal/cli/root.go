@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,8 @@ type application struct {
 	noProgress          bool
 	operationLog        bool
 	operationCounts     map[string]operationCount
+	warningMu           sync.Mutex
+	storageWarnings     map[string]int
 	closeRepositoryFunc func(*repository.Repository) error
 	terminalCheck       func(int) bool
 }
@@ -120,6 +123,7 @@ func (a *application) withRepositoryMode(ctx context.Context, readOnly bool, ope
 	if err != nil {
 		return err
 	}
+	repoConfig.StorageWarning = a.recordStorageWarning
 	openRepository := repository.Open
 	if readOnly {
 		openRepository = repository.OpenReadOnly
@@ -133,6 +137,24 @@ func (a *application) withRepositoryMode(ctx context.Context, readOnly bool, ope
 		return errors.Join(operationErr, fmt.Errorf("close repository %q: %w", repoConfig.DataDir, closeErr))
 	}
 	return operationErr
+}
+
+func (a *application) recordStorageWarning(event string) {
+	a.warningMu.Lock()
+	defer a.warningMu.Unlock()
+	if a.storageWarnings == nil {
+		a.storageWarnings = make(map[string]int)
+	}
+	a.storageWarnings[event]++
+}
+
+// takeStorageWarnings returns and clears the warning counts.
+func (a *application) takeStorageWarnings() map[string]int {
+	a.warningMu.Lock()
+	defer a.warningMu.Unlock()
+	warnings := a.storageWarnings
+	a.storageWarnings = nil
+	return warnings
 }
 
 func (a *application) closeRepository(repo *repository.Repository) error {

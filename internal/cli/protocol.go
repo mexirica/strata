@@ -142,6 +142,7 @@ func classifyErrorDetails(err error, includeDetails bool) (ErrorCategory, any) {
 		return CategoryConflict, nil
 	}
 	if errors.Is(err, ErrCorruption) ||
+		errors.Is(err, storage.ErrCorrupted) ||
 		errors.Is(err, maintenance.ErrMissingChunk) ||
 		errors.Is(err, cas.ErrCorruptedChunk) ||
 		errors.Is(err, file.ErrCorruptedManifest) ||
@@ -154,6 +155,9 @@ func classifyErrorDetails(err error, includeDetails bool) (ErrorCategory, any) {
 		return CategoryConflict, nil
 	}
 	if errors.Is(err, storage.ErrNoSpace) ||
+		errors.Is(err, storage.ErrWriteFailed) ||
+		errors.Is(err, storage.ErrFlushStalled) ||
+		errors.Is(err, storage.ErrReclaimIncomplete) ||
 		errors.Is(err, storage.ErrNotFound) ||
 		errors.Is(err, storage.ErrClosed) ||
 		errors.Is(err, syscall.ENOSPC) ||
