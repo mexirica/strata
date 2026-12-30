@@ -189,6 +189,37 @@ Mark and sweep are separate phases. Any marking failure prevents sweeping;
 only after marking succeeds. A sweep failure retains counters for completed
 work; a failed deletion does not increment `ChunksDeleted`.
 
+### Disk space reclamation
+
+Sweeping deletes keys, but Badger frees their space only later: an LSM
+compaction must meet each deletion tombstone with the value it shadows, and
+value-log GC never rewrites the active value-log file. Without help this may
+never happen in a short-lived CLI process. After a successful non-dry-run sweep,
+the `gc` command therefore calls `Repository.ReclaimSpace`, which holds the
+exclusive repository lock while [`storage.Badger.ReclaimSpace`](../../internal/storage/badger_reclaim.go):
+
+1. measures allocated data-directory bytes;
+2. closes Badger, flushing the memtable and its tombstones to level 0;
+3. opens and closes it once with `CompactL0OnClose`, compacting level 0 into the
+   lower levels so tombstones remove the values they delete;
+4. reopens it normally, which also starts a new active value-log file;
+5. flattens the LSM tree and rewrites value-log files that are at least half
+   garbage until none remain, checking cancellation between rewrites;
+6. measures allocated bytes again.
+
+The directory lock is held throughout. Reclamation changes how values are
+stored, never which keys or values exist. If a reopen fails, storage remains
+closed: later operations fail with `storage.ErrClosed` and repository close
+only releases the directory lock. Deletions already committed by the sweep are
+not undone. Reclamation is not part of `RunGC`, so the logical GC report is
+identical for dry and real runs; it also recovers space left by earlier runs.
+
+Chunk-sized values (at least 1 KiB) are written to Badger's value log in
+128 MiB files rather than inline in LSM tables. On a 257 MiB sample this
+reduced ingestion disk writes from 2.73x to 1.87x of the logical bytes, and
+reclamation after deleting 75% wrote about 5 MiB instead of at least 72 MiB.
+Values already written inline are still read normally and reclaimed by compaction.
+
 ## Scrub
 
 Scrub is a non-repairing diagnostic pass (the writable facade records its outcome):

@@ -40,7 +40,7 @@ Deduplication depends on the actual bytes shared between files. Two exports that
 - **Streaming retrieval:** Files are reconstructed chunk by chunk without loading the entire file into memory.
 - **Storage inspection:** Understand repository usage, chunk sharing, and similarity between stored objects.
 - **Integrity checks:** Detect missing or corrupted manifests and chunks.
-- **Garbage collection:** Reclaim chunks no longer referenced by any manifest.
+- **Garbage collection:** Reclaim chunks no longer referenced by any manifest and return their disk space.
 - **Backup and restore:** Create checksummed repository backups and validate them before publishing a restored repository.
 - **CLI automation:** Structured JSON output, stable exit codes, and operation logs.
 

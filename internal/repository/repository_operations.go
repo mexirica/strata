@@ -10,6 +10,7 @@ import (
 	"github.com/mexirica/strata/internal/file"
 	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/progress"
+	"github.com/mexirica/strata/internal/storage"
 )
 
 const (
@@ -163,6 +164,27 @@ func (r *Repository) RunGCWithProgress(ctx context.Context, dryRun bool, reporte
 		err = r.recordMaintenance(ctx, "gc", started, false, err)
 	}
 	return report, err
+}
+
+// ReclaimSpace returns disk space freed by deletions, including chunks swept by
+// garbage collection, to the filesystem under the exclusive repository lock.
+// It does not change reachability or stored content. A reopen failure leaves
+// the repository's storage closed; later operations fail until it is reopened.
+func (r *Repository) ReclaimSpace(ctx context.Context) (storage.ReclaimReport, error) {
+	if err := acquireSlot(ctx, r.maintenanceSlots, r.lifecycle.shutdownSignal, r.shutdownAdmissionError); err != nil {
+		return storage.ReclaimReport{}, err
+	}
+	defer releaseSlot(r.maintenanceSlots)
+	endOperation, err := r.beginOperation(ctx)
+	if err != nil {
+		return storage.ReclaimReport{}, err
+	}
+	defer endOperation()
+	r.beginMaintenance()
+	defer r.endMaintenance()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.storage.ReclaimSpace(ctx)
 }
 
 func (r *Repository) Scrub(ctx context.Context) ([]maintenance.ScrubIssue, error) {

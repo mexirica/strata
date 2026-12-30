@@ -125,10 +125,14 @@ Review candidate deletions before running collection:
 strata gc
 ```
 
-GC removes only chunks not referenced by any remaining manifest. It needs
-working space, and filesystem usage may not decrease immediately afterward.
-See [`remove`](cli-reference.md#remove) and [`gc`](cli-reference.md#gc) for
-their arguments and output.
+GC removes only chunks not referenced by any remaining manifest, then returns
+the space they occupied to the filesystem and reports the reclaimed bytes.
+Reclamation compacts the database and rewrites storage files that are mostly
+deleted data, so it needs working space and can take time on large
+repositories. It also reclaims space left by deletions from earlier GC runs.
+`--dry-run` neither deletes chunks nor reclaims space. `remove` alone never
+frees disk space. See [`remove`](cli-reference.md#remove) and
+[`gc`](cli-reference.md#gc) for their arguments and output.
 
 ## Backup and restore
 
@@ -175,7 +179,9 @@ A command failure does not necessarily mean nothing was committed:
   bytes reuses existing chunks and the identical manifest.
 - Manifest removal and GC deletions already committed are not rolled back by
   a later failure. A GC marking failure prevents sweeping; a sweep failure can
-  leave some orphan chunks already deleted and others still present.
+  leave some orphan chunks already deleted and others still present. If disk
+  space reclamation fails after a successful sweep, the deleted chunks stay
+  deleted and the error reports how many; a later `strata gc` retries reclamation.
 - Writable repositories record scrub, non-dry-run GC, and backup-stream attempts.
   A history-write failure is reported without undoing completed work. Backup
   history describes stream export, not later CLI backup/checksum publication;
@@ -207,8 +213,10 @@ A failure during repository close can occur after a file has been committed.
    or original source.
 4. Review `strata gc --dry-run` before running `strata gc`. Only unreachable
    chunks are collectible; shared and committed content must remain. GC needs
-   working space for its temporary index and database writes, and logical deletion
-   does not guarantee immediate filesystem space reclamation by BadgerDB.
+   working space for its temporary index and database writes. Reclaiming space
+   afterward temporarily writes compacted tables and copies of surviving data
+   before old files are deleted, so free some space first; if reclamation fails,
+   retry `strata gc` once more space is available.
 5. Retry the same file with the same name and bytes; existing chunks and the
    identical manifest are reused.
 
