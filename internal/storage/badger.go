@@ -15,6 +15,34 @@ type Badger struct {
 	db            *badger.DB
 	directory     string
 	directoryLock *directoryLock
+	readOnly      bool
+	// open is per instance so tests can inject reopen behavior.
+	open func(badger.Options) (*badger.DB, error)
+}
+
+const (
+	// Values at or above this size live in the value log rather than LSM tables,
+	// so compactions rewrite chunk keys and pointers instead of chunk payloads,
+	// and deleted payloads can be reclaimed by value-log GC. Repository metadata
+	// and small manifests stay inline. Existing repositories remain readable:
+	// Badger records each value's placement individually.
+	valueThreshold = 1 << 10
+	// Value-log GC rewrites whole files and never the active one, so smaller
+	// files reclaim space at a finer granularity than Badger's ~1 GiB default.
+	// A file must still hold the largest supported chunk (64 MiB).
+	valueLogFileSize = 128 << 20
+)
+
+// badgerOptions keeps Badger's other defaults (memtable, caches, compaction).
+func badgerOptions(path string, readOnly bool) badger.Options {
+	opts := badger.DefaultOptions(path).
+		WithSyncWrites(true).
+		WithBypassLockGuard(true).
+		WithReadOnly(readOnly).
+		WithValueThreshold(valueThreshold).
+		WithValueLogFileSize(valueLogFileSize)
+	opts.Logger = nil // suppress verbose logs during normal ops
+	return opts
 }
 
 func NewBadger(path string) (*Badger, error) {
@@ -38,10 +66,8 @@ func newBadger(path string, readOnly bool) (*Badger, error) {
 		}
 		return nil, fmt.Errorf("acquire storage directory lock in %q: %w", path, (&Badger{directory: path}).translateError(err))
 	}
-	opts := badger.DefaultOptions(path).WithSyncWrites(true).WithBypassLockGuard(true).WithReadOnly(readOnly)
-	opts.Logger = nil // suppress verbose logs during normal ops
-	b := &Badger{directory: path, directoryLock: lock}
-	db, err := badger.Open(opts)
+	b := &Badger{directory: path, directoryLock: lock, readOnly: readOnly, open: badger.Open}
+	db, err := b.open(badgerOptions(path, readOnly))
 	if err != nil {
 		releaseErr := b.releaseDirectoryLock()
 		translated := b.translateError(err)

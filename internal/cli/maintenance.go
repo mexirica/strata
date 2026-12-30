@@ -14,6 +14,7 @@ import (
 	"github.com/mexirica/strata/internal/maintenance"
 	"github.com/mexirica/strata/internal/progress"
 	"github.com/mexirica/strata/internal/repository"
+	"github.com/mexirica/strata/internal/storage"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +41,7 @@ func (a *application) gcCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var report maintenance.GCReport
+			var space *storage.ReclaimReport
 			if err := a.runWithProgress(cmd, func(reporter progress.Reporter) error {
 				return a.withRepository(cmd.Context(), func(n *repository.Repository) error {
 					var err error
@@ -47,26 +49,53 @@ func (a *application) gcCommand() *cobra.Command {
 					if err != nil {
 						return fmt.Errorf("run garbage collection: %w", err)
 					}
+					if dryRun {
+						return nil
+					}
+					if reporter != nil {
+						if err := reporter(progress.Event{Operation: "gc", Phase: "reclaim", ChunksProcessed: int64(report.ChunksScanned),
+							ManifestsProcessed: int64(report.ManifestsScanned)}); err != nil {
+							return err
+						}
+					}
+					reclaimed, err := n.ReclaimSpace(cmd.Context())
+					if err != nil {
+						return fmt.Errorf("garbage collection deleted %d chunks, but reclaiming disk space failed: %w", report.ChunksDeleted, err)
+					}
+					space = &reclaimed
 					return nil
 				})
 			}); err != nil {
 				return err
 			}
+			var reclaimedBytes int64
+			if space != nil {
+				reclaimedBytes = space.ReclaimedBytes()
+			}
 			if a.jsonOutput {
+				var spaceData map[string]any
+				if space != nil {
+					spaceData = map[string]any{
+						"physical_bytes_before": space.PhysicalBytesBefore,
+						"physical_bytes_after":  space.PhysicalBytesAfter,
+						"reclaimed_bytes":       reclaimedBytes,
+					}
+				}
 				return a.writeSuccess(cmd, "gc", map[string]any{
 					"manifests_scanned": report.ManifestsScanned,
 					"chunks_referenced": report.ChunksReferenced,
 					"chunks_scanned":    report.ChunksScanned,
 					"chunks_deleted":    report.ChunksDeleted,
 					"dry_run":           dryRun,
+					"space":             spaceData,
 				})
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "manifests=%d referenced=%d scanned=%d deleted=%d dry_run=%t\n",
-				report.ManifestsScanned, report.ChunksReferenced, report.ChunksScanned, report.ChunksDeleted, dryRun)
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "manifests=%d referenced=%d scanned=%d deleted=%d reclaimed_bytes=%d dry_run=%t\n",
+				report.ManifestsScanned, report.ChunksReferenced, report.ChunksScanned, report.ChunksDeleted, reclaimedBytes, dryRun)
 			return err
 		},
 	}
-	command.Flags().BoolVar(&dryRun, "dry-run", false, "report without deleting chunks")
+	command.Flags().BoolVar(&dryRun, "dry-run", false, "report without deleting chunks or reclaiming disk space")
 	return command
 }
 

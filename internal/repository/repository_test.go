@@ -3,6 +3,7 @@ package repository_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -598,6 +599,89 @@ func TestRepository_ReopenPreservesEmptyAndMultichunkFiles(t *testing.T) {
 	issues, err := n.Scrub(ctx)
 	if err != nil || len(issues) != 0 {
 		t.Fatalf("scrub after sweep: issues=%+v err=%v", issues, err)
+	}
+}
+
+func TestRepository_ReclaimSpaceAfterGCPreservesReachableContent(t *testing.T) {
+	ctx := context.Background()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	config := validInitConfig(dataDir)
+	config.MaxFileSize = 4 << 20
+	config.MaxChunks = 256
+	config.Chunking = chunker.Config{Algorithm: chunker.FastCDC, MinSize: 16 << 10, NormalSize: 64 << 10, MaxSize: 256 << 10}
+	repo, err := repository.Init(ctx, config)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	contents := make([][]byte, 4)
+	cids := make([]cid.CID, len(contents))
+	for i := range contents {
+		contents[i] = randomBytes(t, 1<<20)
+		cids[i], err = repo.Store(ctx, fmt.Sprintf("file-%d.bin", i), bytes.NewReader(contents[i]))
+		if err != nil {
+			t.Fatalf("Store %d: %v", i, err)
+		}
+	}
+	for _, removed := range cids[1:] {
+		if err := repo.Delete(ctx, removed); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+	}
+	report, err := repo.RunGC(ctx, false)
+	if err != nil || report.ChunksDeleted == 0 {
+		t.Fatalf("RunGC: report=%+v err=%v", report, err)
+	}
+
+	space, err := repo.ReclaimSpace(ctx)
+	if err != nil {
+		t.Fatalf("ReclaimSpace: %v", err)
+	}
+	if space.ReclaimedBytes() < 1<<20 {
+		t.Fatalf("reclaimed %d bytes after removing 3 MiB of unique content: %+v", space.ReclaimedBytes(), space)
+	}
+	requireRetrieved(t, repo, cids[0], contents[0])
+	extra := randomBytes(t, 64<<10)
+	extraCID, err := repo.Store(ctx, "after-reclaim.bin", bytes.NewReader(extra))
+	if err != nil {
+		t.Fatalf("Store after reclaim: %v", err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := repository.Open(ctx, config.Config)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if issues, err := reopened.Scrub(ctx); err != nil || len(issues) != 0 {
+		t.Fatalf("Scrub after reclaim: issues=%+v err=%v", issues, err)
+	}
+	requireRetrieved(t, reopened, cids[0], contents[0])
+	requireRetrieved(t, reopened, extraCID, extra)
+}
+
+func randomBytes(t *testing.T, size int) []byte {
+	t.Helper()
+	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func requireRetrieved(t *testing.T, repo *repository.Repository, manifestCID cid.CID, want []byte) {
+	t.Helper()
+	reader, _, err := repo.Retrieve(context.Background(), manifestCID)
+	if err != nil {
+		t.Fatalf("Retrieve %s: %v", manifestCID, err)
+	}
+	defer reader.Close()
+	got, err := io.ReadAll(reader)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("Retrieve %s: err=%v equal=%t", manifestCID, err, bytes.Equal(got, want))
 	}
 }
 

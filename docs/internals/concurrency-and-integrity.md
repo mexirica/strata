@@ -18,6 +18,7 @@ content-level verification in the manifest and CAS stores.
 | Inspect and similarity | Exclusive | For name resolution, scanning, and report calculation |
 | Info | Exclusive | For verified totals, space measurements, and history reads |
 | Garbage collection | Exclusive | For the complete mark-and-sweep run |
+| Disk space reclamation | Exclusive | For the Badger reopen, compaction, and value-log rewrite |
 | Shutdown / Close | Lifecycle state gate | Until in-flight operations drain and Badger closes |
 
 Store, retrieve, delete, and list can overlap. Scrub and garbage collection

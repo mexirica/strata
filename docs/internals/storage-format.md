@@ -225,6 +225,13 @@ transaction. `PutIfNotExists` retries optimistic conflicts; an existing key
 with different bytes returns a content-mismatch error instead of overwriting
 content addressed data.
 
+Values of at least 1 KiB, including all default-sized chunks, are placed in
+Badger's value log (128 MiB files); smaller values stay in LSM tables. Badger
+records placement per value, so this is not part of Strata's storage format:
+repositories written with other placement settings remain readable, and the
+setting can change without migration. Freeing deleted values' disk space is
+described in [disk space reclamation](data-flows.md#disk-space-reclamation).
+
 There is no transaction spanning all chunks and their manifest. This ordering
 is intentional:
 

@@ -148,13 +148,22 @@ collection never intentionally deletes reachable chunks.
 
 | Flag | Default | Explanation |
 | --- | --- | --- |
-| `--dry-run` | `false` | Report candidate deletions without deleting chunks. |
+| `--dry-run` | `false` | Report candidate deletions without deleting chunks or reclaiming disk space. |
 
 Output includes manifests scanned, referenced chunks, physical chunks scanned,
-and deleted chunks. With `--dry-run`, the deletion count means chunks that
-would be deleted. Review it before running actual collection. GC takes an
-exclusive operation lock and needs working space; disk usage may not decrease
-immediately. See [Integrity and maintenance](maintenance.md).
+deleted chunks, and reclaimed bytes. With `--dry-run`, the deletion count means
+chunks that would be deleted and reclaimed bytes are `0`. Review it before
+running actual collection.
+
+After a successful sweep, GC returns the space of deleted data to the
+filesystem: it compacts the database and rewrites storage files that are mostly
+deleted data. Reclaimed bytes are the decrease in allocated repository data
+files, so they can differ from the size of deleted chunks; space from earlier
+runs is reclaimed too. In JSON mode, `data.space` contains
+`physical_bytes_before`, `physical_bytes_after`, and `reclaimed_bytes`, and is
+`null` for dry runs. If reclamation fails, the command fails and reports the
+number of chunks already deleted. GC takes an exclusive operation lock and needs
+working space. See [Integrity and maintenance](maintenance.md).
 
 ### scrub
 

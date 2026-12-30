@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -435,6 +436,54 @@ func TestCLI_QuietPreservesCommandResults(t *testing.T) {
 	jsonOutput := executeCommand(t, "--config", configPath, "--quiet", "--json", "gc", "--dry-run")
 	if !strings.Contains(jsonOutput, `"command":"gc"`) {
 		t.Fatalf("quiet suppressed JSON result: %q", jsonOutput)
+	}
+}
+
+func TestCLI_GCReclaimsDiskSpace(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "strata.yaml")
+	executeCommand(t, "--config", configPath, "init")
+	input := filepath.Join(dir, "input.bin")
+	data := make([]byte, 4<<20)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(input, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestCID := strings.TrimSpace(executeCommand(t, "--config", configPath, "add", input))
+	executeCommand(t, "--config", configPath, "remove", manifestCID)
+
+	type gcEnvelope struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			ChunksDeleted int  `json:"chunks_deleted"`
+			DryRun        bool `json:"dry_run"`
+			Space         *struct {
+				Before    int64 `json:"physical_bytes_before"`
+				After     int64 `json:"physical_bytes_after"`
+				Reclaimed int64 `json:"reclaimed_bytes"`
+			} `json:"space"`
+		} `json:"data"`
+	}
+	var dry gcEnvelope
+	if err := json.Unmarshal([]byte(executeCommand(t, "--config", configPath, "--json", "gc", "--dry-run")), &dry); err != nil {
+		t.Fatal(err)
+	}
+	if !dry.OK || !dry.Data.DryRun || dry.Data.ChunksDeleted == 0 || dry.Data.Space != nil {
+		t.Fatalf("dry-run must not reclaim space: %+v", dry)
+	}
+	var actual gcEnvelope
+	if err := json.Unmarshal([]byte(executeCommand(t, "--config", configPath, "--json", "gc")), &actual); err != nil {
+		t.Fatal(err)
+	}
+	space := actual.Data.Space
+	if !actual.OK || actual.Data.ChunksDeleted != dry.Data.ChunksDeleted || space == nil ||
+		space.Reclaimed < 2<<20 || space.Reclaimed != space.Before-space.After {
+		t.Fatalf("gc did not reclaim removed content: %+v space=%+v", actual, space)
+	}
+	if got := executeCommand(t, "--config", configPath, "gc"); !strings.Contains(got, "deleted=0 reclaimed_bytes=") {
+		t.Fatalf("text gc output lacks reclaimed bytes: %q", got)
 	}
 }
 
