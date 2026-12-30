@@ -16,6 +16,8 @@ type Badger struct {
 	directory     string
 	directoryLock *directoryLock
 	readOnly      bool
+	// open is per instance so tests can inject reopen behavior.
+	open func(badger.Options) (*badger.DB, error)
 }
 
 const (
@@ -64,8 +66,8 @@ func newBadger(path string, readOnly bool) (*Badger, error) {
 		}
 		return nil, fmt.Errorf("acquire storage directory lock in %q: %w", path, (&Badger{directory: path}).translateError(err))
 	}
-	b := &Badger{directory: path, directoryLock: lock, readOnly: readOnly}
-	db, err := openBadger(badgerOptions(path, readOnly))
+	b := &Badger{directory: path, directoryLock: lock, readOnly: readOnly, open: badger.Open}
+	db, err := b.open(badgerOptions(path, readOnly))
 	if err != nil {
 		releaseErr := b.releaseDirectoryLock()
 		translated := b.translateError(err)

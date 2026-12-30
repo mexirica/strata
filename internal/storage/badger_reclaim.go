@@ -14,9 +14,6 @@ const (
 	flattenWorkers       = 4
 )
 
-// openBadger is replaced in internal tests to inject reopen failures.
-var openBadger = badger.Open
-
 // ReclaimReport describes allocated storage bytes around a reclamation run.
 type ReclaimReport struct {
 	PhysicalBytesBefore int64
@@ -41,7 +38,8 @@ func (r ReclaimReport) ReclaimedBytes() int64 {
 // Callers must exclude every other use of this Badger for the whole call. If a
 // reopen fails, storage stays closed: later operations return ErrClosed and
 // Close only releases the directory lock. Flattening cannot be interrupted;
-// cancellation is checked before reopening and between value-log rewrites.
+// cancellation is checked before reopening, before flattening, and between
+// value-log rewrites. Cancellation after reopening leaves storage open.
 func (b *Badger) ReclaimSpace(ctx context.Context) (ReclaimReport, error) {
 	if b.directory == "" {
 		return ReclaimReport{}, fmt.Errorf("reclaim space: %w: in-memory storage", errors.ErrUnsupported)
@@ -59,6 +57,9 @@ func (b *Badger) ReclaimSpace(ctx context.Context) (ReclaimReport, error) {
 	report := ReclaimReport{PhysicalBytesBefore: before}
 
 	if err := b.reopenCompacted(); err != nil {
+		return report, fmt.Errorf("reclaim space: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return report, fmt.Errorf("reclaim space: %w", err)
 	}
 	if err := b.db.Flatten(flattenWorkers); err != nil {
@@ -84,14 +85,14 @@ func (b *Badger) reopenCompacted() error {
 	}
 	compactOptions := badgerOptions(b.directory, false)
 	compactOptions.CompactL0OnClose = true
-	compacting, err := openBadger(compactOptions)
+	compacting, err := b.open(compactOptions)
 	if err != nil {
 		return fmt.Errorf("reopen storage to compact level 0: %w", b.translateError(err))
 	}
 	if err := compacting.Close(); err != nil {
 		return fmt.Errorf("compact level 0: %w", b.translateError(err))
 	}
-	db, err := openBadger(badgerOptions(b.directory, false))
+	db, err := b.open(badgerOptions(b.directory, false))
 	if err != nil {
 		return fmt.Errorf("reopen storage: %w", b.translateError(err))
 	}

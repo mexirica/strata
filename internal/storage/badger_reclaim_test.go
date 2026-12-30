@@ -120,6 +120,7 @@ func TestBadger_ReclaimSpaceHandlesPreviousDefaultLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open with previous defaults: %v", err)
 	}
+	t.Cleanup(func() { _ = legacy.Close() })
 	values := reclaimValues(t, 24)
 	for key, value := range values {
 		if err := legacy.Update(func(txn *badger.Txn) error { return txn.Set([]byte(key), value) }); err != nil {
@@ -157,6 +158,7 @@ func TestBadger_ReclaimSpaceRejectsWithoutChangingStorage(t *testing.T) {
 	key, value := []byte("chunk:kept"), []byte("kept")
 	seeded := func(t *testing.T, db *storage.Badger) *storage.Badger {
 		t.Helper()
+		t.Cleanup(func() { _ = db.Close() })
 		if err := db.Put(context.Background(), key, value); err != nil {
 			t.Fatalf("seed: %v", err)
 		}

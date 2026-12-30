@@ -204,7 +204,8 @@ exclusive repository lock while [`storage.Badger.ReclaimSpace`](../../internal/s
    lower levels so tombstones remove the values they delete;
 4. reopens it normally, which also starts a new active value-log file;
 5. flattens the LSM tree and rewrites value-log files that are at least half
-   garbage until none remain, checking cancellation between rewrites;
+   garbage until none remain, checking cancellation before flattening and
+   between rewrites;
 6. measures allocated bytes again.
 
 The directory lock is held throughout. Reclamation changes how values are
@@ -215,9 +216,11 @@ not undone. Reclamation is not part of `RunGC`, so the logical GC report is
 identical for dry and real runs; it also recovers space left by earlier runs.
 
 Chunk-sized values (at least 1 KiB) are written to Badger's value log in
-128 MiB files rather than inline in LSM tables. On a 257 MiB sample this
-reduced ingestion disk writes from 2.73x to 1.87x of the logical bytes, and
-reclamation after deleting 75% wrote about 5 MiB instead of at least 72 MiB.
+128 MiB files rather than inline in LSM tables. On a 257 MiB sample, measured
+with the same threshold and 64 MiB files, this reduced ingestion disk writes
+from 2.73x to 1.87x of the logical bytes, and reclamation after deleting 75%
+wrote about 5 MiB instead of at least 72 MiB. The 128 MiB size was not
+benchmarked separately.
 Values already written inline are still read normally and reclaimed by compaction.
 
 ## Scrub
