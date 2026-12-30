@@ -35,6 +35,9 @@ func (r ReclaimReport) ReclaimedBytes() int64 {
 // which also starts a new active value-log file. It then flattens the LSM and
 // rewrites value-log files that are mostly garbage.
 //
+// A failed level 0 compaction or a partly failed flatten does not stop the
+// remaining steps; the report is filled and ErrReclaimIncomplete returned.
+//
 // Callers must exclude every other use of this Badger for the whole call. If a
 // reopen fails, storage stays closed: later operations return ErrClosed and
 // Close only releases the directory lock. Flattening cannot be interrupted;
@@ -50,6 +53,10 @@ func (b *Badger) ReclaimSpace(ctx context.Context) (ReclaimReport, error) {
 	if err := ctx.Err(); err != nil {
 		return ReclaimReport{}, err
 	}
+	if err := b.health.writeFailure(); err != nil {
+		return ReclaimReport{}, fmt.Errorf("reclaim space: %w", err)
+	}
+	compactionFailures := b.health.compactionFailureCount()
 	before, _, err := b.Usage(ctx)
 	if err != nil {
 		return ReclaimReport{}, fmt.Errorf("measure storage before reclaiming space: %w", err)
@@ -74,25 +81,28 @@ func (b *Badger) ReclaimSpace(ctx context.Context) (ReclaimReport, error) {
 		return report, fmt.Errorf("measure storage after reclaiming space: %w", err)
 	}
 	report.PhysicalBytesAfter = after
+	if err := b.health.compactionFailuresSince(compactionFailures); err != nil {
+		return report, fmt.Errorf("reclaim space: %w", err)
+	}
 	return report, nil
 }
 
 // reopenCompacted keeps the directory lock throughout. On failure b.db remains
 // the original, already closed handle, which reports ErrDBClosed.
 func (b *Badger) reopenCompacted() error {
-	if err := b.db.Close(); err != nil {
-		return fmt.Errorf("close storage: %w", b.translateError(err))
+	if err := errors.Join(b.closeDB(b.db), b.health.writeFailure()); err != nil {
+		return fmt.Errorf("close storage: %w", err)
 	}
 	compactOptions := badgerOptions(b.directory, false)
 	compactOptions.CompactL0OnClose = true
-	compacting, err := b.open(compactOptions)
+	compacting, err := b.openDB(compactOptions)
 	if err != nil {
 		return fmt.Errorf("reopen storage to compact level 0: %w", b.translateError(err))
 	}
-	if err := compacting.Close(); err != nil {
-		return fmt.Errorf("compact level 0: %w", b.translateError(err))
+	if err := errors.Join(b.closeDB(compacting), b.health.writeFailure()); err != nil {
+		return fmt.Errorf("compact level 0: %w", err)
 	}
-	db, err := b.open(badgerOptions(b.directory, false))
+	db, err := b.openDB(badgerOptions(b.directory, false))
 	if err != nil {
 		return fmt.Errorf("reopen storage: %w", b.translateError(err))
 	}
@@ -106,6 +116,9 @@ func (b *Badger) collectValueLog(ctx context.Context) error {
 			return err
 		}
 		err := b.db.RunValueLogGC(valueLogDiscardRatio)
+		if failure := b.health.writeFailure(); failure != nil {
+			return b.translateError(errors.Join(failure, err))
+		}
 		if errors.Is(err, badger.ErrNoRewrite) {
 			return nil
 		}

@@ -151,6 +151,68 @@ immediately. Retrying identical name and bytes is idempotent, including after a
 complete commit followed by an error. See the
 [full-disk recovery procedure](../maintenance.md#recovering-from-a-full-disk).
 
+## Storage Backend Failures
+
+Badger v4.9.6 reports some failures only through its logger, or not at all.
+[`internal/storage`](../../internal/storage/badger_health.go) installs a logger
+that writes nothing, drops debug and info messages, and classifies warnings and
+errors by their format string. A test checks those strings against the pinned
+Badger sources; review this table on every Badger upgrade.
+
+| Badger format string | Strata behavior |
+| --- | --- |
+| `Ignoring table %s` | Open fails with `storage.ErrCorrupted` |
+| `Error while curlf sync: %v\n` (value-log fsync) | Permanent `storage.ErrWriteFailed` |
+| `writeRequests: %v` (write batch, including WAL sync) | Permanent `storage.ErrWriteFailed` |
+| `error flushing memtable to disk: %v, retrying` | Permanent `storage.ErrWriteFailed`; close may be abandoned |
+| `Unable to read: ...`, `While reading key: ...` | `Backup` returns `storage.ErrCorrupted` |
+| `While forcing compaction on level 0: %v` | Reclamation returns `storage.ErrReclaimIncomplete` |
+| `While running doCompact with %+v. Error: %v\n` | Same, except for flatten workers that found nothing to compact |
+| Any other warning or error | Diagnostic only |
+
+A permanent write failure is never retried, because the kernel may discard
+dirty pages after a failed `fsync`. It is latched on the storage instance: the
+affected write and every later write, deletion, restore, reclamation, and
+`Close` return it, so no manifest can be published afterwards. Reads continue
+to work. Recover by fixing the underlying fault and opening a new instance.
+
+Badger retries a failed memtable flush forever. After three further failures
+while closing, Strata returns `storage.ErrFlushStalled` instead of waiting.
+The close continues in the background, keeping the directory lock until it
+finishes or the process exits. Acknowledged entries remain in the write-ahead
+log for replay.
+
+Diagnostics reach callers through `storage.WithWarningHandler` and
+`repository.Config.StorageWarning`. They contain only the format string, never
+keys, paths, or other arguments. The CLI emits them with
+[`--operation-log`](../automation.md#operation-logs).
+
+### Table verification at open
+
+Badger verifies data block checksums neither at open nor on read by default. A
+single damaged block can silently hide every key in a table, and compaction
+would then drop them permanently. Before every Badger open, including the
+reopens during reclamation, Strata reads the manifest and verifies every block
+of every table. A missing or damaged table makes writable and read-only opens
+fail with `storage.ErrCorrupted`. This is done outside Badger because its
+`ChecksumVerificationMode` panics on some damaged blocks. The cost is
+proportional to total table size, roughly 1 ms per MiB on the development
+machine; value-log payloads are not read.
+
+### Residual limitations
+
+- **Compaction can lose data silently.** If Badger v4.9.6 fails to create a
+  table during compaction (background, forced level 0, or flatten), it discards
+  the error without logging and still removes the input tables. Strata cannot
+  detect this through the logger, and table verification cannot see keys that
+  are no longer listed in the manifest. Keep ample free space, keep verified
+  backups, and scrub after storage faults.
+- A memtable flush that stalls writes inside one Badger call, such as a large
+  restore on a full disk, cannot be interrupted.
+- Value-log garbage collection can delete a source file after a failed sync of
+  its rewritten copy. Strata reports the failure but cannot prevent the delete.
+- Write-ahead log replay truncates at the first invalid record.
+
 ## Process Boundary
 
 The repository lock coordinates goroutines in one process only. The supported

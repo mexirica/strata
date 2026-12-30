@@ -45,6 +45,9 @@ type Config struct {
 	MaxNameBytes             int
 	MaxConcurrentIngestions  int
 	MaxConcurrentMaintenance int
+	// StorageWarning, if set, receives storage backend warnings without keys or
+	// paths. It may be called concurrently and must not call Repository operations.
+	StorageWarning func(event string)
 }
 
 type InitConfig struct {
@@ -138,7 +141,7 @@ func open(ctx context.Context, config Config, candidate *metadata.Metadata, read
 	if readOnly {
 		openStorage = storage.NewReadOnlyBadger
 	}
-	db, err := openStorage(config.DataDir)
+	db, err := openStorage(config.DataDir, storage.WithWarningHandler(config.StorageWarning))
 	if err != nil {
 		if errors.Is(err, storage.ErrAlreadyInUse) {
 			return nil, fmt.Errorf("%w: repository data directory %q is already in use; stop the other process and retry: %w",

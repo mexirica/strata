@@ -753,6 +753,28 @@ func TestCLI_OperationLog(t *testing.T) {
 	}
 }
 
+func TestCLI_OperationLogReportsStorageWarnings(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "strata.yaml")
+	executeCommand(t, "--config", configPath, "init")
+	app := &application{}
+	app.closeRepositoryFunc = func(repo *repository.Repository) error {
+		app.recordStorageWarning("While compacting level 0: %v")
+		app.recordStorageWarning("While compacting level 0: %v")
+		return repo.Close()
+	}
+	command := newRootCommand(app)
+	var stdout, stderr bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"--config", configPath, "--operation-log", "gc", "--dry-run"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if want := `"msg":"storage_warning","operation":"gc","event":"While compacting level 0: %v","count":2}`; !strings.Contains(stderr.String(), want) {
+		t.Fatalf("operation log = %s, want %s", &stderr, want)
+	}
+}
+
 func TestCLIWorkflow(t *testing.T) {
 	temporaryDir := t.TempDir()
 	configPath := filepath.Join(temporaryDir, "strata.yaml")

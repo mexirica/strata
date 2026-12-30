@@ -17,7 +17,24 @@ type Badger struct {
 	directoryLock *directoryLock
 	readOnly      bool
 	// open is per instance so tests can inject reopen behavior.
-	open func(badger.Options) (*badger.DB, error)
+	open   func(badger.Options) (*badger.DB, error)
+	health *badgerHealth
+	// stalled is set once a close is abandoned; db must not be closed again.
+	stalled error
+}
+
+// Option configures persistent storage.
+type Option func(*settings)
+
+type settings struct {
+	onWarning func(event string)
+}
+
+// WithWarningHandler receives a description of each Badger warning or error,
+// without keys, paths, or other arguments. It may be called concurrently and
+// must not call storage methods.
+func WithWarningHandler(handler func(event string)) Option {
+	return func(s *settings) { s.onWarning = handler }
 }
 
 const (
@@ -31,6 +48,8 @@ const (
 	// files reclaim space at a finer granularity than Badger's ~1 GiB default.
 	// A file must still hold the largest supported chunk (64 MiB).
 	valueLogFileSize = 128 << 20
+	// Badger retries a failed flush every second.
+	flushStallLimit = 3
 )
 
 // badgerOptions keeps Badger's other defaults (memtable, caches, compaction).
@@ -41,20 +60,26 @@ func badgerOptions(path string, readOnly bool) badger.Options {
 		WithReadOnly(readOnly).
 		WithValueThreshold(valueThreshold).
 		WithValueLogFileSize(valueLogFileSize)
-	opts.Logger = nil // suppress verbose logs during normal ops
+	opts.Logger = nil // openDB installs badgerHealth, which writes nothing
 	return opts
 }
 
-func NewBadger(path string) (*Badger, error) {
-	return newBadger(path, false)
+// NewBadger opens storage, creating it if needed. It returns ErrCorrupted if any
+// table fails verification.
+func NewBadger(path string, options ...Option) (*Badger, error) {
+	return newBadger(path, false, options)
 }
 
 // NewReadOnlyBadger opens existing storage without creating or rewriting files.
-func NewReadOnlyBadger(path string) (*Badger, error) {
-	return newBadger(path, true)
+func NewReadOnlyBadger(path string, options ...Option) (*Badger, error) {
+	return newBadger(path, true, options)
 }
 
-func newBadger(path string, readOnly bool) (*Badger, error) {
+func newBadger(path string, readOnly bool, options []Option) (*Badger, error) {
+	var config settings
+	for _, option := range options {
+		option(&config)
+	}
 	lockDirectory := acquireDirectoryLock
 	if readOnly {
 		lockDirectory = lockExistingDirectory
@@ -66,8 +91,9 @@ func newBadger(path string, readOnly bool) (*Badger, error) {
 		}
 		return nil, fmt.Errorf("acquire storage directory lock in %q: %w", path, (&Badger{directory: path}).translateError(err))
 	}
-	b := &Badger{directory: path, directoryLock: lock, readOnly: readOnly, open: badger.Open}
-	db, err := b.open(badgerOptions(path, readOnly))
+	b := &Badger{directory: path, directoryLock: lock, readOnly: readOnly, open: badger.Open,
+		health: newBadgerHealth(config.onWarning)}
+	db, err := b.openDB(badgerOptions(path, readOnly))
 	if err != nil {
 		releaseErr := b.releaseDirectoryLock()
 		translated := b.translateError(err)
@@ -81,10 +107,26 @@ func newBadger(path string, readOnly bool) (*Badger, error) {
 	return b, nil
 }
 
+// openDB verifies on-disk tables and opens Badger with the health logger.
+func (b *Badger) openDB(opts badger.Options) (*badger.DB, error) {
+	opts.Logger = b.health
+	if err := verifyTables(opts); err != nil {
+		return nil, err
+	}
+	db, err := b.open(opts)
+	if err != nil {
+		return nil, err
+	}
+	// Badger opens without a table it chooses to ignore.
+	if corrupt := b.health.corruption(); corrupt != nil {
+		return nil, errors.Join(corrupt, b.closeDB(db))
+	}
+	return db, nil
+}
+
 func NewInMemoryBadger() (*Badger, error) {
-	opts := badger.DefaultOptions("").WithInMemory(true)
-	opts.Logger = nil
-	b := &Badger{}
+	b := &Badger{health: newBadgerHealth(nil)}
+	opts := badger.DefaultOptions("").WithInMemory(true).WithLogger(b.health)
 	db, err := badger.Open(opts)
 	if err != nil {
 		return nil, b.translateError(err)
@@ -94,11 +136,24 @@ func NewInMemoryBadger() (*Badger, error) {
 	return b, nil
 }
 
+// update runs a write transaction unless an earlier write failed. It checks
+// again afterwards because Badger can report success after a failed sync.
+func (b *Badger) update(fn func(*badger.Txn) error) error {
+	if err := b.health.writeFailure(); err != nil {
+		return err
+	}
+	err := b.db.Update(fn)
+	if failure := b.health.writeFailure(); failure != nil {
+		return errors.Join(failure, err)
+	}
+	return err
+}
+
 func (b *Badger) Put(ctx context.Context, key, value []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := b.db.Update(func(txn *badger.Txn) error {
+	err := b.update(func(txn *badger.Txn) error {
 		return txn.Set(key, value)
 	})
 	return b.translateError(err)
@@ -116,7 +171,7 @@ func (b *Badger) PutIfNotExists(ctx context.Context, key, value []byte) (bool, e
 			return false, err
 		}
 		var inserted bool
-		err := b.db.Update(func(txn *badger.Txn) error {
+		err := b.update(func(txn *badger.Txn) error {
 			item, err := txn.Get(key)
 			if err == nil {
 				inserted = false
@@ -137,7 +192,7 @@ func (b *Badger) PutIfNotExists(ctx context.Context, key, value []byte) (bool, e
 			// Optimistic concurrency conflict: retry so the next attempt reads the newly committed key
 			continue
 		}
-		return inserted, b.translateError(err)
+		return inserted && err == nil, b.translateError(err)
 	}
 }
 
@@ -177,7 +232,7 @@ func (b *Badger) Delete(ctx context.Context, key []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := b.db.Update(func(txn *badger.Txn) error {
+	err := b.update(func(txn *badger.Txn) error {
 		return txn.Delete(key)
 	})
 	return b.translateError(err)
@@ -261,12 +316,18 @@ func (b *Badger) ListKeysPage(ctx context.Context, prefix, after []byte, limit i
 	return keys, next, b.translateError(err)
 }
 
+// Backup streams every key and value. It returns ErrCorrupted, leaving partial
+// output, if Badger could not read one.
 func (b *Badger) Backup(ctx context.Context, w io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	readFailures := b.health.readFailureCount()
 	cw := &contextWriter{ctx, w}
 	_, err := b.db.Backup(cw, 0)
+	if failure := b.health.readFailuresSince(readFailures); failure != nil {
+		return errors.Join(failure, b.translateError(err))
+	}
 	if err != nil {
 		return b.translateError(err)
 	}
@@ -280,23 +341,61 @@ func (b *Badger) Restore(ctx context.Context, r io.Reader) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cr := &contextReader{ctx: ctx, r: r}
-	if err := b.db.Load(cr, 16); err != nil {
+	if err := b.health.writeFailure(); err != nil {
+		return err
+	}
+	// Stop reading as soon as a write fails, before Load fills the memtables.
+	cr := &contextReader{ctx: ctx, r: r, check: b.health.writeFailure}
+	err := b.db.Load(cr, 16)
+	if failure := b.health.writeFailure(); failure != nil {
+		return b.translateError(errors.Join(failure, err))
+	}
+	if err != nil {
 		return b.translateError(err)
 	}
 	return ctx.Err()
 }
 
-func (b *Badger) Close() error {
-	dbErr := b.db.Close()
-	lockErr := b.releaseDirectoryLock()
-	if lockErr != nil {
-		if dbErr != nil {
-			return errors.Join(b.translateError(dbErr), fmt.Errorf("release storage directory lock: %w", lockErr))
-		}
-		return fmt.Errorf("release storage directory lock: %w", lockErr)
+// closeDB closes db. Badger retries failed memtable flushes forever, so after
+// repeated failures the close continues in the background, which releases the
+// directory lock if it ever finishes, and ErrFlushStalled is returned.
+func (b *Badger) closeDB(db *badger.DB) error {
+	if b.stalled != nil {
+		return b.stalled
 	}
-	return b.translateError(dbErr)
+	before := b.health.flushFailureCount()
+	done := make(chan error, 1)
+	go func() { done <- db.Close() }()
+	for {
+		select {
+		case err := <-done:
+			return b.translateError(err)
+		case <-b.health.flushFailed:
+			if b.health.flushFailureCount()-before < flushStallLimit {
+				continue
+			}
+			lock := b.directoryLock
+			b.directoryLock = nil
+			b.stalled = ErrFlushStalled
+			go func() {
+				<-done
+				if lock != nil {
+					_ = lock.Close() // nobody is left to receive the error
+				}
+			}()
+			return b.stalled
+		}
+	}
+}
+
+// Close returns any earlier write failure even if Badger closes cleanly.
+func (b *Badger) Close() error {
+	dbErr := b.closeDB(b.db)
+	var lockErr error
+	if err := b.releaseDirectoryLock(); err != nil {
+		lockErr = fmt.Errorf("release storage directory lock: %w", err)
+	}
+	return errors.Join(b.health.writeFailure(), dbErr, lockErr)
 }
 
 func (b *Badger) releaseDirectoryLock() error {

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -39,6 +41,10 @@ func (a *application) observeOperation(command *cobra.Command) *cobra.Command {
 		a.operationCounts[operation] = count
 
 		if logger != nil {
+			warnings := a.takeStorageWarnings()
+			for _, event := range slices.Sorted(maps.Keys(warnings)) {
+				logger.Warn("storage_warning", "event", event, "count", warnings[event])
+			}
 			logger = logger.With("duration_ms", duration.Milliseconds(), "result", result,
 				"success_count", count.success, "failure_count", count.failure)
 			if err != nil {

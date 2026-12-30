@@ -43,7 +43,7 @@ func RestoreAndValidate(ctx context.Context, config Config, backup io.Reader) er
 		return err
 	}
 
-	db, err := storage.NewBadger(config.DataDir)
+	db, err := storage.NewBadger(config.DataDir, storage.WithWarningHandler(config.StorageWarning))
 	if err != nil {
 		return fmt.Errorf("open restore storage: %w", err)
 	}

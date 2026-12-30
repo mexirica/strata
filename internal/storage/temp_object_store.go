@@ -20,8 +20,8 @@ func WithTemporaryObjectStore(fn func(ObjectStorage) error) (err error) {
 			err = errors.Join(err, fmt.Errorf("remove temporary inspection directory: %w", removeErr))
 		}
 	}()
-	opts := badger.DefaultOptions(dir).WithSyncWrites(false).WithLogger(nil)
-	store := &Badger{directory: dir}
+	store := &Badger{directory: dir, health: newBadgerHealth(nil)}
+	opts := badger.DefaultOptions(dir).WithSyncWrites(false).WithLogger(store.health)
 	store.db, err = badger.Open(opts)
 	if err != nil {
 		return fmt.Errorf("open temporary inspection store: %w", store.translateError(err))

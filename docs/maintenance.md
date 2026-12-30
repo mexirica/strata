@@ -11,6 +11,7 @@
 - [Backup and restore](#backup-and-restore)
 - [Failures after completed work](#failures-after-completed-work)
 - [Recovering from a full disk](#recovering-from-a-full-disk)
+- [Damaged or failing storage](#damaged-or-failing-storage)
 - [Repository safety](#repository-safety)
 
 Examples using `$v1` and `$v2` refer to manifest CIDs saved in the
@@ -225,6 +226,27 @@ exhaustion, and database maintenance can still cause a write to fail. Badger
 v4.9.6 converts some errors to text, discarding their syscall cause. Those errors
 remain visible but cannot be reliably classified as `ENOSPC` by Strata. This is
 a backend limitation, not a guarantee of complete disk-full handling or recovery.
+
+## Damaged or failing storage
+
+Strata verifies the database tables each time it opens a repository, so opening
+takes slightly longer as a repository grows. No command writes Badger's own log
+to the terminal.
+
+| Error | Exit code | Meaning | What to do |
+| --- | --- | --- | --- |
+| `corrupted storage` | `4` | A database table is damaged or missing, or a backup found an unreadable value. A repository with a damaged table does not open at all, including for `list` and `get`. | Keep the directory unchanged for diagnosis and [restore a verified backup](#backup-and-restore) into a new directory. Check the disk. |
+| `storage write failed` | `6` | A sync, write, or flush failed. Nothing further is written by that process, and the command does not report success. | Fix the disk or free space, run `strata scrub`, then retry. |
+| `storage close abandoned while memtable flush keeps failing` | `6` | Pending data could not be written out. It remains in the write-ahead log and is replayed at the next open. | Free space or fix the disk, then reopen and scrub. |
+| `disk space reclamation incomplete` | `6` | Garbage collection deleted the chunks, but compaction did not fully succeed. | Run `strata scrub`, free space, and rerun `strata gc`. |
+
+Never edit or delete files inside `data_dir` to get past these errors.
+
+One known failure is **not** reported: if the storage engine (BadgerDB v4.9.6)
+cannot create a file while compacting, for example on a full or failing disk, it
+can discard records without an error. Keep free space available, keep verified
+backups, and run `strata scrub` after any disk fault. See
+[residual limitations](internals/concurrency-and-integrity.md#residual-limitations).
 
 ## Repository safety
 

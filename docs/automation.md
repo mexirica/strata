@@ -67,3 +67,7 @@ success/failure counters. Combined with `--json`, stderr can contain both
 operation records and error envelopes. Distinguish operation records using
 their `operation` and `msg` fields rather than assuming stderr is one JSON
 object.
+
+When the storage engine warns during an operation, `storage_warning` records
+precede the completion record. Each has an `event` (the warning's template,
+without keys or paths) and a `count`. Warnings alone do not change the outcome.

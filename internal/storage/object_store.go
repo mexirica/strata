@@ -13,6 +13,16 @@ var (
 	ErrContentMismatch = errors.New("stored object content mismatch")
 	ErrNoSpace         = errors.New("no space left on device")
 	ErrAlreadyInUse    = errors.New("storage is already in use")
+	// ErrCorrupted reports damaged storage files; storage refuses to open.
+	ErrCorrupted = errors.New("corrupted storage")
+	// ErrWriteFailed reports a failed sync, write, or memtable flush. It is
+	// permanent for the storage instance: later writes and Close return it.
+	ErrWriteFailed = errors.New("storage write failed")
+	// ErrFlushStalled reports a close abandoned because flushing keeps failing.
+	ErrFlushStalled = errors.New("storage close abandoned while memtable flush keeps failing")
+	// ErrReclaimIncomplete reports a compaction failure during reclamation.
+	// Stored keys and values are unaffected.
+	ErrReclaimIncomplete = errors.New("disk space reclamation incomplete")
 )
 
 type ObjectStorage interface {

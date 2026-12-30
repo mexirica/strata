@@ -243,6 +243,49 @@ func TestMain_NoSpaceExit(t *testing.T) {
 	}
 }
 
+// A damaged data block must fail the process, with only the JSON error on stderr.
+func TestMain_CorruptedStorageExit(t *testing.T) {
+	if config := os.Getenv("STRATA_TEST_CORRUPT_CONFIG"); config != "" {
+		os.Args = []string{"strata", "--json", "--config", config, "list"}
+		main()
+		return
+	}
+	directory := t.TempDir()
+	config := filepath.Join(directory, "strata.yaml")
+	input := filepath.Join(directory, "input.txt")
+	if err := os.WriteFile(input, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRootCommand(t, "--config", config, "init")
+	runRootCommand(t, "--config", config, "add", input)
+	tables, err := filepath.Glob(filepath.Join(directory, ".strata", "data", "*.sst"))
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("tables = %v, %v", tables, err)
+	}
+	data, err := os.ReadFile(tables[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[20] ^= 0xff
+	if err := os.WriteFile(tables[0], data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	child := exec.Command(os.Args[0], "-test.run=^TestMain_CorruptedStorageExit$")
+	child.Env = append(os.Environ(), "STRATA_TEST_CORRUPT_CONFIG="+config)
+	var stdout, stderr bytes.Buffer
+	child.Stdout = &stdout
+	child.Stderr = &stderr
+	err = child.Run()
+	if child.ProcessState == nil || child.ProcessState.ExitCode() != cli.ExitCorruption {
+		t.Fatalf("exit: %v; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), `{"schema":"strata.v1"`) ||
+		!strings.Contains(stderr.String(), `"code":"corruption"`) || strings.Count(stderr.String(), "\n") != 1 {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
 func runRootCommand(t *testing.T, args ...string) {
 	t.Helper()
 	command := cli.NewRootCommand()
